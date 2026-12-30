@@ -18,7 +18,7 @@ const client = new Virev(); // reads VIREV_API_KEY
 
 | Endpoint                              | What it reads         | Use it to                                      | Price                 |
 | ------------------------------------- | --------------------- | ---------------------------------------------- | --------------------- |
-| `POST /v2/raw/crawl/web-scraping-api` | Scrape any public URL | Pull prices, contacts or text from any website | $0.50 per 1,000 calls |
+| `POST /v2/raw/crawl/web-scraping-api` | Scrape any public URL | Pull prices, contacts or text from any website | $0.10 per 1,000 calls |
 
 ```ts
 const data = await client.request('POST', '/v2/raw/crawl/web-scraping-api', {

@@ -1,20 +1,34 @@
 import { Answer, Page, type JsonObject, type RawListJson, type ReadOn } from './answer.js';
-import { SUBJECTS, VERSION, type JobAnswer, type JobCancelled, type JobResults, type Platforms } from './generated.js';
+import {
+	SEARCHES,
+	SUBJECTS,
+	VERSION,
+	type JobAnswer,
+	type JobCancelled,
+	type JobResults,
+	type Platforms,
+} from './generated.js';
 import { buildHeaders, buildQuery, includeParts, type SubjectSpec } from './query.js';
 
 export type Query = Record<string, string | number | boolean | null | undefined>;
+
+/** The JSON body of a POST, such as `{ endpoint, inputs }` for a batch. */
+export type JsonBody = Record<string, unknown> | unknown[];
 
 export interface VirevOptions {
 	/** A `kb_live_...` key. Defaults to the `VIREV_API_KEY` environment variable. */
 	apiKey?: string;
 	/** Defaults to the `VIREV_BASE_URL` environment variable, then `https://api.virev.ai`. */
 	baseUrl?: string;
-	/** Retries of a 429, 500, 502, 503 or 504 answer or a connection that failed before sending. Failed calls are never billed. */
+	/** Retries of a 429, 500, 502, 503 or 504 answer or a connection that failed before sending. Every retry of a POST sends one Idempotency-Key, so a batch or dataset is bought once. */
 	maxRetries?: number;
 	/** Milliseconds before a request is aborted. No timeout by default, because an `email: 'thorough'` read takes about 30 s. */
 	timeout?: number;
 	fetch?: (input: string, init: RequestInit) => Promise<Response>;
 }
+
+/** What a share link opens. */
+export type LinkOpens = 'post' | 'account';
 
 /** An answer with a non-2xx status, with the API's `code`, the `status` and the `requestId` to quote to support. Each
  *  common status throws its own subclass, such as {@link NotFoundError} for a 404. */
@@ -36,6 +50,11 @@ export class VirevError extends Error {
 	get requestId(): string | null {
 		return this.request_id;
 	}
+
+	/** What the link you sent opens, when the API refused a share link that opens another kind than the call reads. */
+	get link_opens(): LinkOpens | null {
+		return (this.body as { error?: { link_opens?: LinkOpens } } | null)?.error?.link_opens ?? null;
+	}
 }
 
 /** 400: the API refused the arguments. */
@@ -50,7 +69,7 @@ export class PermissionDeniedError extends VirevError {}
 export class NotFoundError extends VirevError {}
 /** 429: too many calls; the client already waited and retried `maxRetries` times. */
 export class RateLimitError extends VirevError {}
-/** 5xx: the API failed; the call was not billed. */
+/** 5xx: the API failed. The call was not billed, except that a batch or dataset with the code `billing_unconfirmed` may be. */
 export class ServerError extends VirevError {}
 
 // The error class of each HTTP status that has its own, by the status the API answers.
@@ -60,15 +79,27 @@ const ERRORS = new Map<number, typeof VirevError>([
 	[402, InsufficientBalanceError],
 	[403, PermissionDeniedError],
 	[404, NotFoundError],
-	[429, RateLimitError], // measured: no limit of ours; 429 is the HTTP status the API answers a key that called too often
+	[429, RateLimitError], // measured: 429 is the HTTP status the API answers a key that called too often
 ]);
+
+export interface RequestOptions {
+	/** Names one order: a call that buys a batch, a dataset or a job and is sent again with the same key answers the first
+	 *  one and is not charged again. A POST without one gets a new key, which its own retries reuse. Pass your own to
+	 *  repeat the call yourself, such as after a crash or a timeout. */
+	idempotencyKey?: string;
+}
+
+/** A key no other call has. Node 18 has no global `crypto`. */
+const newKey = () =>
+	(globalThis as { crypto?: { randomUUID?: () => string } }).crypto?.randomUUID?.() ??
+	[Date.now(), Math.random(), Math.random()].map((n) => n.toString(36).replace('.', '')).join('-');
 
 const RETRIED = new Set([429, 500, 502, 503, 504]);
 
 const env = (name: string) =>
 	(globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env[name];
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-// measured: no data of ours; the v2 SDK contract takes OpenAI's SDK first wait of 0.5 s, doubled per retry.
+// measured: OpenAI's SDK also waits 0.5 s first and doubles the wait per retry.
 const backoff = (attempt: number) => 500 * 2 ** attempt * (1 - Math.random() * 0.25);
 
 // Errors where the request never reached the server, so it cannot have billed a read.
@@ -111,11 +142,11 @@ async function toError(res: Response): Promise<VirevError> {
 /** The JSON of a subject answer, as far as the client reads it. */
 type AnswerJson = {
 	data?: Record<string, unknown> | null;
-	meta?: unknown;
+	meta?: { parts?: { part: string; stopped?: string | null }[] };
 	jobs?: { part: string; id: string }[];
 };
 
-/** Throws when the answer ran list part `key` as a crawl job, whose items `jobs.results` reads. */
+/** Throws when list part `key` answered no items because a crawl job reads them all. */
 function throwIfJob(answer: unknown, key: string) {
 	const job = (answer as AnswerJson).jobs?.find((j) => j.part === key);
 	if (job)
@@ -149,7 +180,7 @@ export class Virev {
 		if (!apiKey) throw new Error('Pass apiKey or set VIREV_API_KEY.');
 		this.#apiKey = apiKey;
 		this.baseUrl = (options.baseUrl ?? env('VIREV_BASE_URL') ?? 'https://api.virev.ai').replace(/\/+$/, '');
-		// measured: no data of ours; the v2 SDK contract takes 2, the default of Stripe's and OpenAI's SDKs.
+		// measured: Stripe's and OpenAI's SDKs both default to 2 retries.
 		this.maxRetries = options.maxRetries ?? 2;
 		this.timeout = options.timeout;
 		this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
@@ -165,20 +196,36 @@ export class Virev {
 			}
 			Object.assign(this, { [namespace]: api });
 		}
+		const search: Record<string, unknown> = {};
+		for (const [method, path] of Object.entries(SEARCHES))
+			search[method] = async (q: string, options: Query = {}) => {
+				const json = await this.#send<AnswerJson>('GET', path, { ...options, q }, {});
+				return new Answer(json, json.data);
+			};
+		Object.assign(this, { search });
 	}
 
-	/** Calls any path, such as a /v1 route. GET and DELETE send `params` as the query, other methods as a JSON body. */
-	async request<T = unknown>(method: string, path: string, params: Query = {}): Promise<T> {
-		return this.#send<T>(method, path, params, {});
+	/** Calls any path, typed or not. GET and DELETE send `params` as the query, other methods as a JSON body. Every
+	 *  POST sends an Idempotency-Key, `idempotencyKey` or a new one, which its retries reuse. */
+	async request<T = unknown>(
+		method: string,
+		path: string,
+		params: Query | JsonBody = {},
+		{ idempotencyKey }: RequestOptions = {},
+	): Promise<T> {
+		const key = idempotencyKey ?? (method === 'POST' ? newKey() : undefined);
+		return this.#send<T>(method, path, params, key === undefined ? {} : { 'Idempotency-Key': key });
 	}
 
-	async #send<T>(method: string, path: string, params: Query, own: Record<string, string>): Promise<T> {
+	async #send<T>(method: string, path: string, params: Query | JsonBody, own: Record<string, string>): Promise<T> {
 		const inQuery = method === 'GET' || method === 'DELETE';
 		const query = new URLSearchParams();
 		if (inQuery)
 			for (const [key, value] of Object.entries(params))
 				if (value !== undefined && value !== null) query.set(key, String(value));
-		const url = `${this.baseUrl}${path}${query.size ? `?${query}` : ''}`;
+		// Node before 18.16 has no URLSearchParams.size, so the text says whether there is a query.
+		const search = query.toString();
+		const url = `${this.baseUrl}${path}${search ? `?${search}` : ''}`;
 		const headers: Record<string, string> = {
 			...own,
 			Authorization: `Bearer ${this.#apiKey}`,
@@ -216,14 +263,17 @@ export class Virev {
 		const json = await this.#send<AnswerJson>('GET', spec.path, query, headers);
 		const entries = includeParts(query.include ?? spec.defaults.join(','));
 		const data: Record<string, unknown> = { ...json.data };
+		const reached = new Set(json.meta?.parts?.filter((p) => p.stopped === 'since').map((p) => p.part));
+		const jobs = new Map(json.jobs?.map((j) => [j.part, j.id]));
 		for (const { key, paged } of spec.parts) {
 			const value = data[key];
 			if (!paged) continue;
 			const entry = entries.find((e) => e.key === key)?.entry ?? key;
 			const readOn = (cursor: string) => this.#readOn(spec, query, headers, key, entry, cursor);
 			// A list read with `raw` answers the network's own pages, and its Page holds those pages as items.
-			if (isList(value)) data[key] = new Page(value, readOn);
-			else if (isRawList(value)) data[key] = Page.raw(value, readOn as ReadOn<JsonObject>);
+			if (isList(value)) data[key] = new Page(value, readOn, reached.has(key), jobs.get(key));
+			else if (isRawList(value))
+				data[key] = Page.raw(value, readOn as ReadOn<JsonObject>, reached.has(key), jobs.get(key));
 		}
 		return new Answer(json, data);
 	}
@@ -245,14 +295,14 @@ export class Virev {
 			if (name !== 'include' && name !== 'cursor' && !others) next[name] = value;
 		}
 		const answer = await this.#call(spec, { ...next, include: entry, cursor }, headers);
-		throwIfJob(answer, key);
 		const page = answer.data[key];
+		if (!page) throwIfJob(answer, key);
 		if (!(page instanceof Page)) throw new Error(`${spec.path} answered no ${key} list for cursor ${cursor}`);
 		return page;
 	}
 
 	/** Each item of the one list part the query names, such as `posts` or `posts:200`, across calls on its cursor. A
-	 *  count past what one call answers makes the list a crawl job, whose items `jobs.results` reads, so it throws. */
+	 *  count past what one call answers yields the items that fit, then throws and names the crawl job of the rest. */
 	async *#items(
 		spec: SubjectSpec,
 		method: string,
@@ -266,8 +316,8 @@ export class Virev {
 			throw new TypeError(`${method} reads one list part, one of ${lists.join(', ')}, such as { ${lists[0]}: 200 }`);
 		const { key } = named[0];
 		const answer = await this.#call(spec, query, buildHeaders(spec, first, second));
-		throwIfJob(answer, key);
 		const page = answer.data[key];
 		if (page instanceof Page) yield* page;
+		else throwIfJob(answer, key);
 	}
 }

@@ -12,7 +12,8 @@ export type ReadOn<T> = (cursor: string) => Promise<Page<T>>;
 /**
  * One list part of an answer, such as `answer.data.posts`. It keeps the API's `items`, `next_cursor` and `has_more`, and
  * adds `hasMore`, `nextCursor`, `nextPage()` and `for await`, which yields every item from this page on across as many
- * calls as the list needs. Stop the loop when you have enough, because each call bills the items it reads.
+ * calls as the list needs. Stop the loop when you have enough, because each call bills the items it reads. When a crawl
+ * job reads the rest of the list, reading on past this page's items throws and names the job.
  */
 export class Page<T> implements AsyncIterable<T> {
 	readonly items: T[];
@@ -24,25 +25,41 @@ export class Page<T> implements AsyncIterable<T> {
 	 *  only where the network states one. */
 	declare readonly total?: number | null;
 	readonly #readOn: ReadOn<T> | null;
+	readonly #reachedSince: boolean;
+	readonly #jobId: string | null;
 
-	constructor(json: { items: T[]; next_cursor?: string | null; has_more?: boolean }, readOn: ReadOn<T> | null = null) {
+	constructor(
+		json: { items: T[]; next_cursor?: string | null; has_more?: boolean },
+		readOn: ReadOn<T> | null = null,
+		reachedSince = false,
+		jobId: string | null = null,
+	) {
 		Object.assign(this, json);
 		this.items = json.items;
 		this.next_cursor = json.next_cursor ?? null;
 		this.has_more = Boolean(json.has_more);
 		this.#readOn = readOn;
+		this.#reachedSince = reachedSince;
+		this.#jobId = jobId;
 	}
 
 	/** A list part read with `raw`, which the API sends as `{ pages, next_cursor, has_more }`: its items are the network's
 	 *  own pages, and `toJSON()` gives the list as the API sent it. */
-	static raw(json: RawListJson, readOn: ReadOn<JsonObject> | null = null): Page<JsonObject> {
-		const page = new Page<JsonObject>({ ...json, items: json.pages }, readOn);
+	static raw(
+		json: RawListJson,
+		readOn: ReadOn<JsonObject> | null = null,
+		reachedSince = false,
+		jobId: string | null = null,
+	): Page<JsonObject> {
+		const page = new Page<JsonObject>({ ...json, items: json.pages }, readOn, reachedSince, jobId);
 		Object.defineProperty(page, 'items', { value: json.pages, enumerable: false });
 		return page;
 	}
 
+	/** Whether the list goes on past this page. When a crawl job reads the rest, `nextPage()` throws and names it. False once the list reached the `since` date of the call, where `has_more` stays true
+	 *  because `next_cursor` reads the older items. */
 	get hasMore(): boolean {
-		return this.has_more && this.next_cursor !== null;
+		return !this.#reachedSince && this.has_more && this.next_cursor !== null;
 	}
 
 	get nextCursor(): string | null {
@@ -53,8 +70,13 @@ export class Page<T> implements AsyncIterable<T> {
 		return this.resumes_at ?? null;
 	}
 
-	/** The next items of this list, read with the same call and this page's cursor, or null at the end of the list. */
+	/** The next items of this list, read with the same call and this page's cursor, or null at the end of the list or at the
+	 *  `since` date of the call. Throws when a crawl job reads the rest. */
 	async nextPage(): Promise<Page<T> | null> {
+		if (this.#jobId)
+			throw new Error(
+				`crawl job ${this.#jobId} reads the rest of this list, because its count is past what one call answers; read it with jobs.results or ask for fewer`,
+			);
 		if (!this.hasMore) return null;
 		if (!this.#readOn) throw new Error('this page did not come from a call, so it cannot read on');
 		return this.#readOn(this.next_cursor!);
@@ -79,8 +101,8 @@ interface MetaFields {
 
 /**
  * The answer of one subject call. `data`, `meta`, `errors` and `jobs` are the JSON the API sent, with each list part in
- * `data` a {@link Page}. A part that failed is null and named in `errors`, and a list past what one call answers is
- * named in `jobs`, the crawl job that reads the rest.
+ * `data` a {@link Page}. A part that failed is null and named in `errors`, and a list past what one call answers
+ * holds the items that fit, null when none did, and `jobs` names the crawl job that reads the rest.
  */
 export class Answer<D> {
 	declare readonly data: D;

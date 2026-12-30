@@ -12,6 +12,8 @@ export interface PartSpec {
 	readonly raw?: boolean;
 	readonly cached?: boolean;
 	readonly settings?: readonly string[];
+	/** A number opens that many of the part's rows, each at its own price. */
+	readonly opens?: boolean;
 }
 
 /** One `/v2/<platform>/<subject>` endpoint: its path, the fields it takes its subject by, its parts and other options. */
@@ -167,15 +169,18 @@ function part(spec: SubjectSpec, key: string): PartSpec {
 
 function setting(part: PartSpec, value: unknown): string {
 	if (value === true) return '';
-	if (part.paged) {
+	if (typeof value === 'string' && part.settings?.includes(value)) return `:${value}`;
+	if (part.paged || part.opens) {
 		if (typeof value === 'number' && Number.isInteger(value)) {
-			if (value < 1) throw new RangeError(`${part.key} takes a count of 1 or more, or true for its default count`);
+			if (value < 1)
+				throw new RangeError(
+					`${part.key} takes a count of 1 or more, or true for ${part.opens ? 'none opened' : 'its default count'}`,
+				);
 			return `:${value}`;
 		}
 		throw new TypeError(`${part.key} takes true or a count such as { ${part.key}: 50 }, not ${describe(value)}`);
 	}
 	if (part.settings?.length) {
-		if (typeof value === 'string' && part.settings.includes(value)) return `:${value}`;
 		const words = part.settings.map((s) => `'${s}'`).join(' or ');
 		throw new RangeError(`${part.key} takes true or ${words}, not ${describe(value)}`);
 	}

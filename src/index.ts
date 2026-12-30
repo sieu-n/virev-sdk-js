@@ -8,7 +8,10 @@ export {
 	ServerError,
 	Virev,
 	VirevError,
+	type JsonBody,
+	type LinkOpens,
 	type Query,
+	type RequestOptions,
 	type VirevOptions,
 } from './client.js';
 export { Answer, Page, type DateInput, type JsonObject, type SubjectAnswer } from './answer.js';

@@ -1,21 +1,20 @@
 // Writes src/generated.ts, the typed v2 surface of @virev/sdk, from the api.virev.ai OpenAPI document.
 //   node scripts/generate.mjs                  fetch VIREV_OPENAPI_URL, trim it into openapi.json, then write src/generated.ts
 //   node scripts/generate.mjs --from-snapshot  write src/generated.ts from the committed openapi.json only
-// git ignores src/generated.ts, so the check, test and build scripts run --from-snapshot first.
+// The check, test and build scripts run --from-snapshot first.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const PKG = join(dirname(fileURLToPath(import.meta.url)), '..');
-// Virev's main repo keeps one openapi.json and one answers.json for both SDKs in packages/virev-sdk-shared, and its
-// scripts/repo/sdk-release.mjs copies them to openapi.json and tests/fixtures/answers.json of the public repo.
+// Virev's main repo keeps one openapi.json for both SDKs in packages/virev-sdk-shared and invents answers.json there from
+// it. The public repo holds them as openapi.json and tests/fixtures/answers.json.
 const SHARED = join(PKG, '../virev-sdk-shared');
 const shared = existsSync(SHARED);
 export const SNAPSHOT = shared ? join(SHARED, 'openapi.json') : join(PKG, 'openapi.json');
 /** An invented answer of every subject, which tests/answers.test.ts replays. */
 export const ANSWERS = shared ? join(SHARED, 'answers.json') : join(PKG, 'tests/fixtures/answers.json');
 const OUT = join(PKG, 'src/generated.ts');
-const DEFAULT_URL = 'https://api.virev.ai/openapi.json';
 const JOB_PATHS = ['/v1/jobs/{job_id}', '/v1/jobs/{job_id}/results', '/v1/jobs/{job_id}/cancel'];
 const CACHED_VALUES = ['live', 'auto', 'cache_only'];
 /** The option beside `callback_url` that a method sends as a header, never in its URL, which request logs keep. The
@@ -35,21 +34,22 @@ export function takesCallbackAuthorization(path, op) {
 	return (op['x-headers'] ?? []).length > 0;
 }
 
-/** The select platforms' `/v2/<platform>/<subject>` paths, which the v2 catalog defines; /v2/raw, /v2/batch, /v2/track,
- *  /v2/datasets and /v2/search are not in the SDK yet. */
+/** The select platforms' `/v2/<platform>/<subject>` paths, which the v2 catalog defines; /v2/raw, /v2/batch, /v2/track
+ *  and /v2/datasets are not in the SDK yet. */
 const WRAPPED = /^\/v2\/[a-z_]+\/[a-z_]+$/;
 const CATALOG = 'src/lib/v2/catalog.ts';
 const isSubject = (path, item) => WRAPPED.test(path) && item.get?.['x-definition'] === CATALOG;
-
 /** A web search, such as `/v2/search/google`, which answers rows and has no parts. */
 export const isSearch = (path, item) => /^\/v2\/search\/[a-z_]+$/.test(path) && Boolean(item.get);
 
-/** The SDK's part of the full document: the select platforms' /v2 paths, the job paths, and the components they reach.
+/** The SDK's part of the full document: the select platforms' /v2 paths, the web searches, the job paths, and the components they reach.
  *  It moves header inputs, such as `Callback-Authorization`, out of the parameters into the names in `x-headers`, because
  *  a method sends each parameter in the query, where a secret would land in request logs. */
 export function trim(doc) {
 	const paths = Object.fromEntries(
-		Object.entries(doc.paths).filter(([path, item]) => isSubject(path, item) || JOB_PATHS.includes(path)),
+		Object.entries(doc.paths).filter(
+			([path, item]) => isSubject(path, item) || isSearch(path, item) || JOB_PATHS.includes(path),
+		),
 	);
 	for (const item of Object.values(paths))
 		for (const op of Object.values(item)) {
@@ -78,7 +78,8 @@ export function trim(doc) {
 	);
 	return {
 		openapi: doc.openapi,
-		info: doc.info,
+		// The guide text is for the API's site, and no method, type or docs page of the SDK prints it.
+		info: { title: doc.info.title, version: doc.info.version },
 		paths,
 		components,
 		tags: doc.tags ?? [],
@@ -172,7 +173,7 @@ function tsType(schema, indent = '') {
 	else if (schema.allOf) type = schema.allOf.map((s) => wrap(tsType(s, indent))).join(' & ');
 	else if (schema.anyOf || schema.oneOf)
 		type = (schema.anyOf ?? schema.oneOf).map((s) => tsType(s, indent)).join(' | ');
-	// An enum of nulls alone, as /openapi.json wrote the AI columns, types as its plain type.
+	// An enum of nulls alone, which a column with no listed values can have, types as its plain type.
 	else if (schema.enum?.some((v) => v !== null)) type = schema.enum.map((v) => JSON.stringify(v)).join(' | ');
 	else if (schema.type === 'array') type = `Array<${tsType(schema.items ?? {}, indent)}>`;
 	else if (schema.type === 'object' || schema.properties) type = objectType(schema, indent);
@@ -293,14 +294,17 @@ function subjectTypes(path, op, out) {
 	const partLines = parts.map((part) => {
 		const how = part.paged
 			? '`true` reads its default count, and a number reads that many.'
-			: part.settings?.length
-				? `\`true\` reads it, and ${part.settings.map((s) => `\`'${s}'\``).join(' or ')} sets how.`
-				: '`true` reads it.';
-		const type = part.paged
-			? 'boolean | number'
-			: part.settings?.length
-				? `boolean | ${literal(part.settings)}`
-				: 'boolean';
+			: part.opens
+				? `\`true\` reads it, and a number also opens that many of its rows, each at its own price.${part.settings?.length ? ` ${part.settings.map((s) => `\`'${s}'\``).join(' or ')} lists more of them.` : ''}`
+				: part.settings?.length
+					? `\`true\` reads it, and ${part.settings.map((s) => `\`'${s}'\``).join(' or ')} sets how.`
+					: '`true` reads it.';
+		const type =
+			part.paged || part.opens
+				? `boolean | number${part.settings?.length ? ` | ${literal(part.settings)}` : ''}`
+				: part.settings?.length
+					? `boolean | ${literal(part.settings)}`
+					: 'boolean';
 		return `${doc(`${docs[part.key] ?? part.key} ${how}`, '\t')}\t${part.key}?: ${type};`;
 	});
 	out.push(`/** The parts of \`${path}\` to read, each by its own option. */`);
@@ -313,6 +317,11 @@ function subjectTypes(path, op, out) {
 	if (raws.length)
 		optionLines.push(
 			`${doc('`true`, or a list of parts, to read those parts as the platform sent them. Each one answers a plain JSON object.', '\t')}\traw?: true | readonly ${base}RawPart[];`,
+		);
+	// A contact find beside saved parts takes `email@live` in `include`, and the call has no `cached` of its own.
+	if (cachedParts.length && !params.cached)
+		optionLines.push(
+			`${doc("The cache setting of one part, such as `{ email: 'live' }`.", '\t')}\tcached?: { readonly [K in ${literal(cachedParts)}]?: Cached };`,
 		);
 	for (const p of op.parameters) {
 		if (fields.includes(p.name) || p.name === 'include') continue;
@@ -376,6 +385,28 @@ export function searchView(path, op) {
 	return { rows, first, options: others };
 }
 
+function searchTypes(path, op, out) {
+	const base = pascal(op.operationId);
+	const { rows, options } = searchView(path, op);
+	const ok = jsonBody(op.responses['200']);
+	const meta = { ...ok, properties: { ...ok.properties, data: rows } };
+	out.push(
+		`/** The \`data\` of a \`${path}\` answer: the results in rank order and what the engine said of the search. */`,
+		`export type ${base}Data = ${tsType(rows)};`,
+		'',
+		`export type ${base}Response = ${tsType(meta)};`,
+		'',
+		`export type ${base}Answer = SubjectAnswer<${base}Response, ${base}Data>;`,
+		'',
+		`/** The options of \`${path}\`. */`,
+		`export interface ${base}Options {`,
+		...options.map((p) => `${doc(p.description, '\t')}\t${propKey(p.name)}?: ${tsType(p.schema ?? {}, '\t')};`),
+		'}',
+		'',
+	);
+	return base;
+}
+
 /** The source of src/generated.ts for a trimmed document and the package version. */
 export function render(spec, version) {
 	const out = [
@@ -395,7 +426,7 @@ export function render(spec, version) {
 
 	const job = spec.paths['/v1/jobs/{job_id}'].get;
 	out.push(
-		`${doc('A crawl job as `jobs.get` answers it. A list whose count is past what one call answers runs as one, which the answer names in `jobs`.')}export type JobAnswer = ${tsType(jsonBody(job.responses['200']))};`,
+		`${doc('A crawl job as `jobs.get` answers it. It reads the rest of a list whose count is past what one call answers, and the answer names it in `jobs`.')}export type JobAnswer = ${tsType(jsonBody(job.responses['200']))};`,
 		'',
 	);
 	const results = spec.paths['/v1/jobs/{job_id}/results'].get;
@@ -404,8 +435,18 @@ export function render(spec, version) {
 	out.push(`export type JobCancelled = ${tsType(jsonBody(cancel.responses['200']))};`, '');
 
 	const platforms = new Map();
+	const searches = [];
 	for (const [path, item] of Object.entries(spec.paths)) {
 		if (!path.startsWith('/v2/')) continue;
+		if (isSearch(path, item)) {
+			searches.push({
+				path,
+				op: item.get,
+				method: camel(path.split('/').at(-1)),
+				base: searchTypes(path, item.get, out),
+			});
+			continue;
+		}
 		const [, , platform, subject] = path.split('/');
 		const op = item.get;
 		if (!op['x-parts'] || !op['x-subject']) throw new Error(`${path}: no x-parts or x-subject`);
@@ -422,7 +463,7 @@ export function render(spec, version) {
 		out.push(`\t${camel(platform)}: {`);
 		for (const { path, subject, op, fields } of ops) {
 			const parts = op['x-parts'].map((p) => {
-				const flags = ['paged', 'raw', 'cached'].filter((f) => p[f]).map((f) => `${f}: true`);
+				const flags = ['paged', 'raw', 'cached', 'opens'].filter((f) => p[f]).map((f) => `${f}: true`);
 				if (p.settings?.length) flags.push(`settings: [${p.settings.map(quoted).join(', ')}]`);
 				return `{ key: ${quoted(p.key)}${flags.length ? `, ${flags.join(', ')}` : ''} }`;
 			});
@@ -471,21 +512,36 @@ export function render(spec, version) {
 			const items = `Omit<${base}ItemsOptions, ${literal(fields)}>`;
 			const yields = (o) => `AsyncGenerator<ItemOf<${base}Data, ${o}, ${base}ListPart>, void, undefined>`;
 			out.push(
-				`\t/** Each item of one list part of \`${method}\`, such as \`{ ${lists[0]}: 200 }\` or \`{ include: '${lists[0]}:200' }\`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers runs as a crawl job, which throws; read it with \`jobs.results\`. */`,
+				`\t/** Each item of one list part of \`${method}\`, such as \`{ ${lists[0]}: 200 }\` or \`{ include: '${lists[0]}:200' }\`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with \`jobs.results\`. */`,
 				`\t${method}Items<const O extends ${items}>(${field}: string, options: Exact<O, ${items}>): ${yields('O')};`,
 				`\t${method}Items<const O extends ${base}ItemsOptions>(options: Exact<O, ${base}ItemsOptions> & (${oneOf})): ${yields('O')};`,
 			);
 		}
 		out.push('}', '');
 	}
-	out.push('export interface Platforms {');
+	out.push(
+		'/** Each web search by method, and its path. */',
+		`export const SEARCHES: Readonly<Record<string, string>> = { ${searches.map((x) => `${x.method}: ${quoted(x.path)}`).join(', ')} };`,
+		'',
+		'export interface SearchApi {',
+		...searches.map(({ path, op, method, base }) => {
+			const { q, mode, ...rest } = op['x-example-query'] ?? {};
+			const options = Object.entries(rest).map(([k, v]) => `${propKey(k)}: ${typeof v === 'string' ? quoted(v) : v}`);
+			const example = `client.search.${method}(${quoted(q ?? '')}${options.length ? `, { ${options.join(', ')} }` : ''})`;
+			const words = `${op.summary}.\n\n${op.description}\n\nThis method answers the rows. Read \`mode=raw\` with \`client.request('GET', '${path}', { q, mode: 'raw' })\`.\n\n@example ${example}`;
+			return `${doc(words, '\t')}\t${method}(q: string, options?: ${base}Options): Promise<${base}Answer>;`;
+		}),
+		'}',
+		'',
+	);
+	out.push('export interface Platforms {', '\tsearch: SearchApi;');
 	for (const platform of platforms.keys()) out.push(`\t${camel(platform)}: ${pascal(platform)}Api;`);
 	out.push('}', '');
 	return out.join('\n');
 }
 
 /** src/generated.ts as a fresh render of the committed openapi.json, formatted with the repo's Prettier config. */
-export async function fresh() {
+async function fresh() {
 	const version = JSON.parse(readFileSync(join(PKG, 'package.json'), 'utf8')).version;
 	const prettier = await import('prettier');
 	const options = await prettier.resolveConfig(OUT);
@@ -495,7 +551,8 @@ export async function fresh() {
 async function main(args) {
 	if (args.some((a) => a !== '--from-snapshot')) throw new Error('usage: node scripts/generate.mjs [--from-snapshot]');
 	if (!args.includes('--from-snapshot')) {
-		const url = process.env.VIREV_OPENAPI_URL || DEFAULT_URL;
+		const url = process.env.VIREV_OPENAPI_URL;
+		if (!url) throw new Error('set VIREV_OPENAPI_URL to the document to read, or pass --from-snapshot');
 		const res = await fetch(url);
 		if (!res.ok) throw new Error(`GET ${url} answered ${res.status}`);
 		// The Python generator writes the same JSON with json.dumps(doc, indent="\t"), which the commit's Prettier pass turns
@@ -512,7 +569,11 @@ async function main(args) {
 	renameSync(`${OUT}.${process.pid}`, OUT);
 }
 
-/** The globalSetup the package's test config names, so every test run reads src/generated.ts fresh from openapi.json. */
-export const setup = () => main(['--from-snapshot']);
+/** The globalSetup the package's test config names, so every test run reads src/generated.ts and the invented answers fresh
+ *  from openapi.json. */
+export async function setup() {
+	await main(['--from-snapshot']);
+	if (shared) (await import(pathToFileURL(join(SHARED, 'invented-answers.mjs')))).writeAnswers();
+}
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) await main(process.argv.slice(2));

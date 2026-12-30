@@ -1,13 +1,13 @@
 {
 	"name": "@virev/sdk",
-	"version": "0.6.1",
+	"version": "0.7.0",
 	"type": "module",
 	"description": "TypeScript client for the api.virev.ai v2 Social Data API.",
 	"license": "MIT",
-	"author": "Virev <sieun@virev.ai>",
+	"author": "Virev <team@virev.ai>",
 	"homepage": "https://api.virev.ai/docs",
 	"bugs": {
-		"email": "sieun@virev.ai"
+		"email": "team@virev.ai"
 	},
 	"keywords": [
 		"virev",

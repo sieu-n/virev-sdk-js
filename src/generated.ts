@@ -2,26 +2,68 @@
 import type { Answered, DateInput, Exact, ItemOf, Page, SubjectAnswer } from './answer.js';
 import type { SubjectSpec } from './query.js';
 
-export const VERSION = '0.6.1';
+export const VERSION = '0.7.0';
 
 /** How old a saved read may be. `live` always reads live, `auto` answers a read saved in the last 24 hours, and `cache_only` answers saved reads only. */
 export const CACHED = ['live', 'auto', 'cache_only'] as const;
 export type Cached = (typeof CACHED)[number];
 
+/** Why the call failed. */
 export type ApiError = {
+	/** The error code, which stays the same when the message changes. */
 	code: string;
-	/** What went wrong, in words. A refused key (401 `invalid_api_key`, `key_expired` or `key_deactivated`) answers no message, only its code and request id. */
+	/** What went wrong, in words. A refused key (401 `invalid_api_key`, `key_expired` or `key_deactivated`) or method (405 `method_not_allowed`) answers no message, only its code and request id. */
 	message?: string;
+	/** The id of this request, also in the `X-Request-Id` header. Quote it when you ask us about a call. */
 	request_id: string;
 };
 
-/** One subject's contacts. `outcome` is `found` (with `best_email`), `none_found`, or `unknown_subject` (with `reason` and `run` only). A `company` result names the domain and matched people. Every address, including those in nested fields, is one the domain’s mail server accepted. Each entry in `emails` and each candidate has `grade` set to `valid` and `smtp` set to `deliverable`, and `mail.catch_all` is false whenever the result holds one. A `company_unsure` result includes only `company`, `others` and `run` beside the outcome. */
+/** What the call cost and where its answer came from. */
+export type ApiMeta = {
+	/** Amount charged for this request, exact to the micro-dollar: 4 decimals, or 5 to 6 when a per-item charge needs them. It equals the charge on your usage ledger. */
+	cost: string;
+	/** Remaining balance after the request. */
+	balance: string;
+	/** The id of this request, also in the `X-Request-Id` header. Quote it when you ask us about a call. */
+	request_id: string;
+	/** `live` when the network was read for this call, `db` when the answer is saved data. */
+	source?: 'db' | 'live';
+	/** When the network was read for this answer (ISO-8601 UTC). On saved data, the oldest read of its rows, and missing when we hold no read time for one of them. */
+	fetched_at?: string;
+	/** Set to true on an empty first page the network also answers an address it hides results from, so the empty may be false. */
+	possibly_shadow_empty?: boolean;
+	/** Set only on an answer served as saved with `cached=cache_only`: its signed media links whose own expiry had passed. */
+	expired_links?: number;
+	/** The fields we could not read this time, so each is null or empty for that reason and not because the post has none. A later call can answer them. In an answer of several parts each name starts with its part, such as `posts.shares`. Left out when nothing is missing. */
+	fields_not_read?: Array<string>;
+	/** True when the answer came from saved data, false when it was read live. */
+	cached: boolean;
+	/** On a list: the items this answer holds. Null on an answer that is no list. */
+	items: number | null;
+	/** On a list: why it stopped. `count` read the count, or the one page a call without a count reads, `end` the list ended, `since` reached the date, `size` one more page would pass what an answer holds, `blocked` the platform refused a later page, `time` the wait ran out, `private` the account hides the list, `not_cached` the saved pages ran out before the count, `limit` the platform shows no more pages, such as the 3 result pages Google shows, and `tagged_tab_empty` Instagram showed no tagged posts, though posts we saved earlier tag this account, so the list may be missing posts. Send `next_cursor` as `cursor` to read on. Null on an answer that is no list. */
+	stopped:
+		| (
+				| 'count'
+				| 'end'
+				| 'since'
+				| 'size'
+				| 'blocked'
+				| 'time'
+				| 'private'
+				| 'not_cached'
+				| 'limit'
+				| 'tagged_tab_empty'
+		  )
+		| null;
+};
+
+/** One subject's contacts. `outcome` is `found` (with `best_email`), `none_found`, or `unknown_subject` (with `reason` and `run` only). A `company` result names the domain and matched people. Each candidate, and each entry in `emails` with `grade` `valid`, is an address the mail server of its own domain accepted, with `smtp` `deliverable`. An entry with `grade` `risky` and `smtp` `unchecked` is printed on the company’s own site, not checked, free. `mail.catch_all` is false whenever the result holds an accepted address on `domain`. An entry in `emails` can stand on another domain, which its own `domain` names, and `belongs_by` says what ties it to the company. A `company_unsure` result includes only `company`, `others` and `run` beside the outcome. */
 export type ContactFindResult = {
 	/** `found` when `best_email` is set, `none_found` when no contactable email turned up, `unknown_subject` when the subject could not be read. */
 	outcome: 'found' | 'none_found' | 'unknown_subject' | 'company' | 'company_unsure';
-	/** Only with `unknown_subject`: `account_not_found` when the platform has no such account, `nothing_reachable` when nothing that names the subject could be read. */
-	reason?: 'account_not_found' | 'nothing_reachable';
-	/** The first active contactable address. For a company asked about people or a role, this is the requested person's address from `emails` or `candidates`, and a desk inbox the company's pages show, such as `sales@`, only when no requested person has one. For a company alone it is that desk inbox. Either way the domain's mail server accepted the address. An address a page printed that no mailbox check accepted is never `best_email`. A `valid` candidate still bills when `best_email` is null. */
+	/** Only with `unknown_subject`: `account_not_found` when the platform has no such account, `profile_hidden` when the account is live but guests cannot see this profile, because the platform shows it to signed-in people alone, `nothing_reachable` when nothing that names the subject could be read. A `profile_hidden` find is free and final, so a retry gives the same answer. */
+	reason?: 'account_not_found' | 'profile_hidden' | 'nothing_reachable';
+	/** The first active contactable address. For a company asked about people or a role, this is the requested person's address from `emails` or `candidates`, and a desk inbox the company's pages show, such as `sales@`, only when no requested person has one. For a company alone, the address of a named person comes before a desk inbox. For a company it is an address its mail server accepted, or, only when the find has none, one printed on the company's own site, not checked, free (`grade` `risky`). A `valid` candidate still bills when `best_email` is null. */
 	best_email?: string | null;
 	/** Who the answer is about. */
 	subject?: {
@@ -48,12 +90,15 @@ export type ContactFindResult = {
 				| 'linkedin'
 				| 'pinterest'
 				| 'snapchat'
-				| 'twitch';
+				| 'twitch'
+				| 'xiaohongshu';
 			/** Its handle, or the YouTube channel id when the call asked by one. */
 			handle?: string;
 		} | null;
+		/** The handle the account goes by, without the @, or null when only its YouTube channel id is known. */
+		username?: string | null;
 	};
-	/** Addresses in rank order. A company result, with or without `people`, holds only addresses its domain’s mail server accepted on a domain that refuses made-up ones. */
+	/** Addresses in rank order. A company result, with or without `people`, holds addresses the mail server of their own domain accepted, on a domain that refuses made-up ones. While our live mailbox check is off, it can also hold addresses printed on the company’s own site, not checked, free: `grade` `risky` and `smtp` `unchecked`. An address can stand on another domain than the one asked for, and `belongs_by` says what ties it to the company. */
 	emails?: Array<{
 		/** The email address. */
 		address?: string;
@@ -80,16 +125,17 @@ export type ContactFindResult = {
 			| 'own_domain_page'
 			| 'guessed_page_reciprocal'
 			| 'ai_judged_same_subject';
-		/** Each place the value was read, which shows the value and ties it to the subject. */
+		/** Each place the value was read. */
 		evidence?: Array<{
 			/** The page the value was read on. */
 			url?: string;
-			/** Where on that page. */
+			/** Where on that page. `profile_bio` is a bio on a network other than Instagram, TikTok or YouTube. */
 			where?:
 				| 'ig_bio'
 				| 'ig_business_email'
 				| 'tt_bio'
 				| 'yt_about'
+				| 'profile_bio'
 				| 'yt_description'
 				| 'link_page'
 				| 'own_site_home'
@@ -100,7 +146,7 @@ export type ContactFindResult = {
 				| 'other';
 			/** The text around the value on that page, which may hold the page's HTML or JSON. */
 			quote?: string;
-			/** Why this place ties the value to the subject. */
+			/** What this place says of the value. These kinds tie it to the subject: `input`, `declared_by_subject`, `platform_business_field`, `reciprocal_link`, `declared_by_linked`, `own_domain_page`, `guessed_page_reciprocal`, `ai_judged_same_subject`. Any other kind shows the value and proves no tie. */
 			kind?:
 				| 'input'
 				| 'declared_by_subject'
@@ -137,18 +183,22 @@ export type ContactFindResult = {
 		last_seen_at?: string;
 		/** Company answers: the index of the address’s person in `people`, or null for a desk address. */
 		person?: number | null;
-		/** Company answers: `valid` means the domain’s mail server accepted this exact address and refuses made-up ones. */
-		grade?: 'valid';
+		/** Company answers: `valid` means the domain’s mail server accepted this exact address and refuses made-up ones. `risky` means it is printed on the company’s own site, not checked, free. */
+		grade?: 'valid' | 'risky';
 		/** Company answers: `published` when a page showed it this run, `stored` when an earlier read did. */
 		found?: 'published' | 'stored';
-		/** Company answers: `deliverable` means the mail server accepted this exact address. */
-		smtp?: 'deliverable';
-		/** Company answers: `printed` means a page showed this verified address. */
+		/** Company answers: `deliverable` means the mail server accepted this exact address. `unchecked` means nobody asked it. */
+		smtp?: 'deliverable' | 'unchecked';
+		/** Company answers: `printed` means a page showed this address. `grade` says whether its mail server accepted it. */
 		basis?: 'printed';
-		/** Company answers: `work`, an address on the company’s own domain. A free mail `domain` such as gmail.com or naver.com answers 400 `invalid_request`. */
-		kind?: 'work';
+		/** Company answers: `work` is an address on a company’s own domain. `personal` is a free mail address, such as one on gmail.com, listed only when a person on our team checked that it is the company’s. A free mail `domain` such as gmail.com or naver.com answers 400 `invalid_request`. */
+		kind?: 'work' | 'personal';
+		/** Company answers: the domain this address stands on. It can be another one than the domain asked for, such as `acme.co.uk` for `acme.com`. */
+		domain?: string;
+		/** Company answers: what ties the address to the company. `asked_domain` means it stands on the domain asked for, and `subdomain` on a subdomain of it. The others stand on another domain: `own_site` means the company’s own site prints the address, `sister_site` that it stands on another domain of the same company, one the home page links or leads to, or one with the same brand name, and `person` that a person on our team checked it. */
+		belongs_by?: 'asked_domain' | 'subdomain' | 'own_site' | 'sister_site' | 'person';
 	}>;
-	/** The subject's accounts on each of the 10 networks, an empty list where none was found. */
+	/** The subject's accounts on each of 11 networks, an empty list where none was found. */
 	handles?: Record<
 		string,
 		Array<{
@@ -170,16 +220,17 @@ export type ContactFindResult = {
 			confidence?: number;
 			/** True when we hold a profile row for the account. */
 			tracked?: boolean;
-			/** Each place the value was read, which shows the value and ties it to the subject. */
+			/** Each place the value was read. */
 			evidence?: Array<{
 				/** The page the value was read on. */
 				url?: string;
-				/** Where on that page. */
+				/** Where on that page. `profile_bio` is a bio on a network other than Instagram, TikTok or YouTube. */
 				where?:
 					| 'ig_bio'
 					| 'ig_business_email'
 					| 'tt_bio'
 					| 'yt_about'
+					| 'profile_bio'
 					| 'yt_description'
 					| 'link_page'
 					| 'own_site_home'
@@ -190,7 +241,7 @@ export type ContactFindResult = {
 					| 'other';
 				/** The text around the value on that page, which may hold the page's HTML or JSON. */
 				quote?: string;
-				/** Why this place ties the value to the subject. */
+				/** What this place says of the value. These kinds tie it to the subject: `input`, `declared_by_subject`, `platform_business_field`, `reciprocal_link`, `declared_by_linked`, `own_domain_page`, `guessed_page_reciprocal`, `ai_judged_same_subject`. Any other kind shows the value and proves no tie. */
 				kind?:
 					| 'input'
 					| 'declared_by_subject'
@@ -228,16 +279,17 @@ export type ContactFindResult = {
 			| 'own_domain_page'
 			| 'guessed_page_reciprocal'
 			| 'ai_judged_same_subject';
-		/** Each place the value was read, which shows the value and ties it to the subject. */
+		/** Each place the value was read. */
 		evidence?: Array<{
 			/** The page the value was read on. */
 			url?: string;
-			/** Where on that page. */
+			/** Where on that page. `profile_bio` is a bio on a network other than Instagram, TikTok or YouTube. */
 			where?:
 				| 'ig_bio'
 				| 'ig_business_email'
 				| 'tt_bio'
 				| 'yt_about'
+				| 'profile_bio'
 				| 'yt_description'
 				| 'link_page'
 				| 'own_site_home'
@@ -248,7 +300,7 @@ export type ContactFindResult = {
 				| 'other';
 			/** The text around the value on that page, which may hold the page's HTML or JSON. */
 			quote?: string;
-			/** Why this place ties the value to the subject. */
+			/** What this place says of the value. These kinds tie it to the subject: `input`, `declared_by_subject`, `platform_business_field`, `reciprocal_link`, `declared_by_linked`, `own_domain_page`, `guessed_page_reciprocal`, `ai_judged_same_subject`. Any other kind shows the value and proves no tie. */
 			kind?:
 				| 'input'
 				| 'declared_by_subject'
@@ -285,16 +337,17 @@ export type ContactFindResult = {
 			| 'own_domain_page'
 			| 'guessed_page_reciprocal'
 			| 'ai_judged_same_subject';
-		/** Each place the value was read, which shows the value and ties it to the subject. */
+		/** Each place the value was read. */
 		evidence?: Array<{
 			/** The page the value was read on. */
 			url?: string;
-			/** Where on that page. */
+			/** Where on that page. `profile_bio` is a bio on a network other than Instagram, TikTok or YouTube. */
 			where?:
 				| 'ig_bio'
 				| 'ig_business_email'
 				| 'tt_bio'
 				| 'yt_about'
+				| 'profile_bio'
 				| 'yt_description'
 				| 'link_page'
 				| 'own_site_home'
@@ -305,7 +358,7 @@ export type ContactFindResult = {
 				| 'other';
 			/** The text around the value on that page, which may hold the page's HTML or JSON. */
 			quote?: string;
-			/** Why this place ties the value to the subject. */
+			/** What this place says of the value. These kinds tie it to the subject: `input`, `declared_by_subject`, `platform_business_field`, `reciprocal_link`, `declared_by_linked`, `own_domain_page`, `guessed_page_reciprocal`, `ai_judged_same_subject`. Any other kind shows the value and proves no tie. */
 			kind?:
 				| 'input'
 				| 'declared_by_subject'
@@ -346,16 +399,17 @@ export type ContactFindResult = {
 			| 'own_domain_page'
 			| 'guessed_page_reciprocal'
 			| 'ai_judged_same_subject';
-		/** Each place the value was read, which shows the value and ties it to the subject. */
+		/** Each place the value was read. */
 		evidence?: Array<{
 			/** The page the value was read on. */
 			url?: string;
-			/** Where on that page. */
+			/** Where on that page. `profile_bio` is a bio on a network other than Instagram, TikTok or YouTube. */
 			where?:
 				| 'ig_bio'
 				| 'ig_business_email'
 				| 'tt_bio'
 				| 'yt_about'
+				| 'profile_bio'
 				| 'yt_description'
 				| 'link_page'
 				| 'own_site_home'
@@ -366,7 +420,7 @@ export type ContactFindResult = {
 				| 'other';
 			/** The text around the value on that page, which may hold the page's HTML or JSON. */
 			quote?: string;
-			/** Why this place ties the value to the subject. */
+			/** What this place says of the value. These kinds tie it to the subject: `input`, `declared_by_subject`, `platform_business_field`, `reciprocal_link`, `declared_by_linked`, `own_domain_page`, `guessed_page_reciprocal`, `ai_judged_same_subject`. Any other kind shows the value and proves no tie. */
 			kind?:
 				| 'input'
 				| 'declared_by_subject'
@@ -391,27 +445,29 @@ export type ContactFindResult = {
 	run: {
 		/** The level that ran. */
 		level?: 'fast' | 'thorough';
-		/** The `freshness` the call asked for. */
+		/** The `cached` value of the call under its older name: `auto` for `auto`, `refresh` for `live` and `stored` for `cache_only`. */
 		freshness?: 'stored' | 'auto' | 'refresh';
 		/** The time the run had, in milliseconds. */
 		budget_ms?: number;
-		/** The time the run took, in milliseconds. */
+		/** The whole time the find took, in milliseconds, with `queued_ms` in it. */
 		elapsed_ms?: number;
+		/** The time the run waited for its turn before its budget started, in milliseconds. 0 for a find that did not wait. */
+		queued_ms?: number;
 		/** True when the run did not read every page it planned, and `partial_reason` says why. */
 		partial?: boolean;
-		/** Why the run is partial, or null when it read everything. `pages_cut_by_budget` means its time ran out before some pages were read, so an answer with no email means those pages were not read yet, not that they hold no email. Call again in about 30 seconds or use the thorough level. A company find answers `no_page_read` when it read none of the company’s pages, so call again or use the thorough level. */
+		/** Why the run is partial, or null when it read every page it planned. `pages_cut_by_budget` means its time ran out before some pages were read, so an answer with no email means those pages were not read yet, not that they hold no email. Call again in about 30 seconds or use the thorough level. A company find answers `no_page_read` when it read none of the company’s pages, so call again or use the thorough level. */
 		partial_reason?: ('pages_cut_by_budget' | 'no_page_read' | null) | null;
 		/** The reads the time limit cut, counting the profile read and each page once. */
 		pages_cut?: number;
 		/** The answer the finder already held for the subject. */
 		stored?: {
-			/** True when the answer came from a stored run, so this run fetched no page. With `cached` `auto`, a `domain` find answers from the stored run while one at the asked level or deeper is under 21 days old. A `cache_only` answer always has `hit` true, because a subject with no stored run answers 404 `not_cached`. */
+			/** True when the answer came from a stored run, so this run fetched no page. With `cached` `auto`, a `domain` find answers from the stored run while one at the asked level or deeper is under 21 days old. A `cache_only` answer has `hit` true too. `meta.cached` gives the same value. */
 			hit?: boolean;
 			/** The time the stored read took, in milliseconds. */
 			read_ms?: number;
 			/** When the stored run this answer reads from ran. */
 			last_run_at?: string | null;
-			/** The level of the stored run this answer reads from. A thorough answer reads from a stored thorough run, and a fast answer reads from a thorough run when that is the newest stored one. */
+			/** The level of the stored run this answer reads from. A thorough answer names the newest stored thorough run, or a fast run when no thorough one is stored. A fast answer names the newest run of either level. */
 			last_run_level?: ('fast' | 'thorough' | null) | null;
 		};
 		/** Pages this run fetched. */
@@ -440,10 +496,10 @@ export type ContactFindResult = {
 		}>;
 		/** Each model call the run made. */
 		ai_calls?: Array<{
-			/** The model. */
+			/** The model that answered. */
 			model?: string;
 			/** What the call decided. */
-			purpose?: 'adjudicate_ownership' | 'classify_types';
+			purpose?: 'adjudicate_ownership' | 'classify_types' | 'match_role' | 'page_people';
 			/** Input tokens read fresh. */
 			fresh_input_tokens?: number;
 			/** Input tokens read from the cache. */
@@ -455,7 +511,7 @@ export type ContactFindResult = {
 			/** What the call cost us, in US dollars. */
 			cost_usd?: number;
 		}>;
-		/** Each web search the run made. */
+		/** Each web search the run made. Neither level searches the web, so the list is empty. */
 		search_calls?: Array<{
 			/** The search engine. */
 			engine?: 'google' | 'bing';
@@ -470,8 +526,8 @@ export type ContactFindResult = {
 		skipped?: Array<{
 			/** The step, such as `company_pages`, or a page the run did not read as its role and URL, such as `legal https://example.com/impressum`. */
 			step?: string;
-			/** Why it was left out, such as `not_needed` when the find could answer without it, or `addresses_not_checked` when the finder holds addresses that no mailbox check has judged. `count` says how many. */
-			reason?: 'budget' | 'not_needed' | 'blocked' | 'paused' | 'level' | 'addresses_not_checked';
+			/** Why it was left out, such as `not_needed` when the find could answer without it, or `addresses_not_checked` when the finder holds addresses that no mailbox check has judged. `count` says how many. A page of the company's site reads `late` when it had not answered in time, which is no refusal. A `mailbox_ask` step reads `blocked` or `paused` when the check could not run and no address was left waiting for it, and `budget` when the time ran out during the check, which does not make the run `partial`. */
+			reason?: 'budget' | 'not_needed' | 'blocked' | 'late' | 'paused' | 'level' | 'addresses_not_checked';
 			/** Where the step would have looked: their profile, their other social accounts, the links in their bio, their own website or websites the finder guessed. Null for a step of no place. */
 			place?: ('profile' | 'other_accounts' | 'bio_links' | 'own_site' | 'guessed_sites' | null) | null;
 			/** Only with `addresses_not_checked`: how many addresses the finder holds at the domain that no mailbox check has judged, so the answer leaves them out. */
@@ -484,9 +540,9 @@ export type ContactFindResult = {
 	domain?: string;
 	/** Company answers: the company a `company` name matched, with how sure the match is. Null for a `domain` ask. With `company_unsure`, the best match, below 0.75. */
 	company?: {
-		/** Its name. */
+		/** The company the domain belongs to. */
 		name?: string;
-		/** Its domain. */
+		/** The domain to send as `domain` for this company. */
 		domain?: string;
 		/** Its country as an ISO 3166-1 alpha-2 code, such as `KR`. */
 		country?: string | null;
@@ -497,9 +553,9 @@ export type ContactFindResult = {
 	} | null;
 	/** Company answers: other companies the name could mean, best first. */
 	others?: Array<{
-		/** Its name. */
+		/** The company the domain belongs to. */
 		name?: string;
-		/** Its domain. */
+		/** The domain to send as `domain` for this company. */
 		domain?: string;
 		/** Its country as an ISO 3166-1 alpha-2 code, such as `KR`. */
 		country?: string | null;
@@ -508,7 +564,7 @@ export type ContactFindResult = {
 		/** 0 to 1: how sure the finder is that the name means this company. 0.75 or more is a match. */
 		confidence?: number;
 	}>;
-	/** Company answers: the domain’s mail servers by DNS. */
+	/** Company answers: the mail servers of `domain` by DNS. They say nothing of an email on another domain. */
 	mail?: {
 		/** What DNS answered for the domain’s mail. */
 		dns?: 'mx_present' | 'implicit_mx' | 'null_mx' | 'no_domain' | 'no_route' | 'dns_error';
@@ -516,7 +572,7 @@ export type ContactFindResult = {
 		provider?: string;
 		/** The mail servers, first choice first. */
 		mx?: Array<string>;
-		/** False for every company result that holds an address. True means the server accepts any address, so no check can prove one and the result holds none. Null means the status is unknown. */
+		/** Whether the mail server of `domain` accepts any address. False whenever the result holds an accepted address on `domain`. True means no check can prove an address on it, so the result holds none there. Null means the status is unknown, as when the only addresses on `domain` were not checked. When every email is on another domain, it can be true or null too. */
 		catch_all?: boolean | null;
 	};
 	/** Company answers: the local part the domain’s person addresses share, such as `first.last`. */
@@ -547,7 +603,7 @@ export type ContactFindResult = {
 	}>;
 	/** Company answers: candidates for the requested people, best first. The finder checks the exact address with the domain’s mail server and returns it only when the server accepted it. On a domain whose server accepts any address (`mail.catch_all` true), no check can tell, so the list is empty. The first one is `best_email` when no requested person has a printed address in `emails`. */
 	candidates?: Array<{
-		/** The address. */
+		/** The email address to write to. */
 		address?: string;
 		/** Its place in the list, starting at 1. */
 		rank?: number;
@@ -559,16 +615,17 @@ export type ContactFindResult = {
 		grade?: 'valid';
 		/** 0 to 1: how likely the address is right. */
 		confidence?: number;
-		/** Each place the value was read, which shows the value and ties it to the subject. */
+		/** Each place the value was read. */
 		evidence?: Array<{
 			/** The page the value was read on. */
 			url?: string;
-			/** Where on that page. */
+			/** Where on that page. `profile_bio` is a bio on a network other than Instagram, TikTok or YouTube. */
 			where?:
 				| 'ig_bio'
 				| 'ig_business_email'
 				| 'tt_bio'
 				| 'yt_about'
+				| 'profile_bio'
 				| 'yt_description'
 				| 'link_page'
 				| 'own_site_home'
@@ -579,7 +636,7 @@ export type ContactFindResult = {
 				| 'other';
 			/** The text around the value on that page, which may hold the page's HTML or JSON. */
 			quote?: string;
-			/** Why this place ties the value to the subject. */
+			/** What this place says of the value. These kinds tie it to the subject: `input`, `declared_by_subject`, `platform_business_field`, `reciprocal_link`, `declared_by_linked`, `own_domain_page`, `guessed_page_reciprocal`, `ai_judged_same_subject`. Any other kind shows the value and proves no tie. */
 			kind?:
 				| 'input'
 				| 'declared_by_subject'
@@ -610,7 +667,820 @@ export type ContactFindResult = {
 	}>;
 } & Record<string, unknown>;
 
-/** The AI read of one Instagram account. Every field except `primary_niche` is always present, and a field the model could not tell is `null`. */
+/** The article of a post that carries one. */
+export type DouyinArticle = {
+	/** Its title. Null when Douyin sends none. */
+	title: string | null;
+	/** Its short summary. Null when it has none. */
+	summary: string | null;
+	/** The whole article, in Markdown. Null when Douyin sends none. */
+	text: string | null;
+};
+
+/** The link a 星图 (Xingtu) post shows to the brand's own page. */
+export type DouyinBrandLink = {
+	/**
+	 * The words of the link, such as 点击了解全新车型 (tap to see the new car). Null when Douyin
+	 * sends none.
+	 */
+	title: string | null;
+	/**
+	 * The page it opens, such as the brand's site or its ad page, with the tracking tags Douyin
+	 * puts on it. Null when Douyin sends no web page.
+	 */
+	url: string | null;
+};
+
+/** One chapter (章节) of a video. */
+export type DouyinChapter = {
+	/** When it starts, in seconds from the start of the video. */
+	start: number;
+	/** Its title, such as 引言. */
+	title: string;
+	/** What it says, in a sentence or a few points. Null when Douyin gives only a title. */
+	detail: string | null;
+};
+
+/** An account a joint post (共创) credits beside its author. */
+export type DouyinCoAuthor = {
+	/**
+	 * The account's long id, the part after /user/ in its link. Null when Douyin does not send
+	 * it.
+	 */
+	sec_uid: string | null;
+	/** Douyin's numeric id of the account. Null when Douyin does not send it. */
+	user_id: string | null;
+	/** The display name. Null when Douyin does not send it. */
+	name: string | null;
+	/** The profile picture, 100 x 100 pixels. Null when Douyin sends none. */
+	avatar_url: string | null;
+	/** How many accounts follow it. Null when Douyin does not send it. */
+	followers: number | null;
+	/**
+	 * What the account did on the post, in Douyin's words, such as 后期 (editing) or 出镜 (on
+	 * camera). Null when Douyin names no role.
+	 */
+	role: string | null;
+	/**
+	 * What Douyin verified the account as, in its words, such as a doctor's hospital and title.
+	 * Null when the post carries none, which it can do for a verified account too.
+	 */
+	verified_reason: string | null;
+};
+
+/** The 合集 a post sits in. */
+export type DouyinCollection = {
+	/** Douyin's numeric id of the collection. */
+	id: string;
+	/** The collection's name. Null when Douyin does not send it. */
+	name: string | null;
+	/** The post's place in the collection, from 1. Null when Douyin does not say. */
+	episode: number | null;
+	/** How many episodes the collection has so far. Null when Douyin does not say. */
+	episodes: number | null;
+};
+
+/** One top-level comment on a post. */
+export type DouyinComment = {
+	/** The comment's numeric id. */
+	comment_id: string;
+	/** The id of the post it was left on. */
+	aweme_id: string;
+	/**
+	 * The comment, with Douyin's own emoji in brackets, such as [泪奔]. Null when it is only a
+	 * picture or a sticker.
+	 */
+	text: string | null;
+	/** When it was written. Null when Douyin does not say. */
+	posted_at: string | null;
+	/** How many likes it has. Null when Douyin does not say. */
+	likes: number | null;
+	/** How many replies it has. Null when Douyin does not say. */
+	replies: number | null;
+	/** Whether the post's author liked it (作者赞过). Null when Douyin does not say. */
+	liked_by_author: boolean | null;
+	/**
+	 * Where it was written, by the writer's IP address, such as 江苏: a province of China, or
+	 * another country. Null when Douyin does not know or say.
+	 */
+	ip_location: string | null;
+	/** The accounts it mentions with an @. Empty when it mentions none. */
+	mentions: Array<DouyinMention>;
+	/** Whether the post's author wrote it (作者). Null when Douyin does not say. */
+	is_by_author: boolean | null;
+	/**
+	 * True when Douyin marks that the post's author replied to it (作者回复过). Null when it shows
+	 * no mark, which does not prove there is no reply.
+	 */
+	replied_by_author: boolean | null;
+	/** The picture in the comment. Null when it has none. */
+	image_url: string | null;
+	/** The sticker in the comment. Null when it has none. */
+	sticker_url: string | null;
+	/**
+	 * What the comment holds beside its words. unknown when it has no words and the read does not
+	 * say what it holds instead. Null when it is words alone.
+	 */
+	attachment: ('photo' | 'sticker' | 'unknown') | null;
+	/** The account that wrote it. */
+	author: DouyinCommenter;
+};
+
+/** A comment's author as the comment carries it. */
+export type DouyinCommenter = {
+	/**
+	 * The account's long id, the part after /user/ in its link. Null when Douyin does not send
+	 * it.
+	 */
+	sec_uid: string | null;
+	/** Douyin's numeric id of the account. Null when Douyin does not send it. */
+	user_id: string | null;
+	/**
+	 * The Douyin ID (抖音号): the handle the account picked, or the number Douyin gave it. Null
+	 * when Douyin does not say it, and on some older stored comments.
+	 */
+	douyin_id: string | null;
+	/** The display name. Null when Douyin does not send it. */
+	name: string | null;
+	/**
+	 * The profile picture, 100 x 100 pixels. Null when Douyin sends none, and on some older
+	 * stored comments.
+	 */
+	avatar_url: string | null;
+};
+
+/** One Douyin account as its profile page shows it. */
+export type DouyinCreator = {
+	/** The account's long id, the part after /user/ in its link. */
+	sec_uid: string;
+	/** Douyin's numeric id of the account. Null when Douyin does not send it. */
+	user_id: string | null;
+	/**
+	 * The Douyin ID (抖音号) on the profile: the handle the account picked, or the number Douyin
+	 * gave it. Null when the read does not say it.
+	 */
+	douyin_id: string | null;
+	/** The profile's link. */
+	url: string;
+	/** The display name. Null when Douyin does not send it. */
+	name: string | null;
+	/** The bio. Null when it is empty. */
+	bio: string | null;
+	/**
+	 * The accounts the bio links with an @. Empty when it links none, and null on stored profiles,
+	 * which do not keep them.
+	 */
+	bio_mentions: Array<DouyinMention> | null;
+	/**
+	 * The profile picture, up to 1080 x 1080 pixels, and smaller on a stored profile. Null when
+	 * Douyin sends none.
+	 */
+	avatar_url: string | null;
+	/** The banner picture at the top of the profile. Null when there is none. */
+	cover_url: string | null;
+	/**
+	 * Where the account is by its IP address (IP属地), such as 四川: a province of China, or
+	 * another country. Null when the profile shows none.
+	 */
+	ip_location: string | null;
+	/** The age on the profile, in years. Null when the account shows none. */
+	age: number | null;
+	/** Whether Douyin verified the account. Null when no read said. */
+	is_verified: boolean | null;
+	/**
+	 * The words beside the badge, such as 北京大学汇丰商学院MBA官方号. Null when Douyin sends
+	 * none, as for some verified people.
+	 */
+	verified_reason: string | null;
+	/**
+	 * Whether it is verified as a company or an organization (企业号). Null when the read does
+	 * not say, as on some stored profiles.
+	 */
+	is_enterprise: boolean | null;
+	/** Whether only approved followers see its posts. Null when no read said. */
+	is_private: boolean | null;
+	/**
+	 * Whether Douyin banned the account (封禁). Null when the read does not say, and on a stored
+	 * profile.
+	 */
+	is_banned: boolean | null;
+	/**
+	 * The notice Douyin shows on an account it punished, in its own words, such as
+	 * 该账号已被封禁 (this account is banned), often with the rule it broke. Null when it shows none,
+	 * and on a stored profile.
+	 */
+	notice: string | null;
+	/** How many accounts follow it on Douyin, as a full number. Null when the read does not say. */
+	followers: number | null;
+	/**
+	 * Its followers on Douyin and Douyin's sister apps together. Null when the read does not
+	 * say.
+	 */
+	followers_all_apps: number | null;
+	/** How many accounts it follows. Null when the read does not say. */
+	following: number | null;
+	/** The most followers it ever had on Douyin. Null when the read does not say. */
+	followers_peak: number | null;
+	/** The likes all its posts received (获赞). Null when the read does not say. */
+	likes: number | null;
+	/**
+	 * How many posts the account liked (喜欢). Null when Douyin sends 0, because it sends 0 for
+	 * an account that hides them too.
+	 */
+	liked_posts: number | null;
+	/**
+	 * How many posts it has (作品). Null on a private account, for which Douyin sends 0, and
+	 * when the read does not say.
+	 */
+	posts: number | null;
+	/**
+	 * How many collections of posts it has (合集). Null on a private account, and when the read
+	 * does not say.
+	 */
+	collections: number | null;
+	/**
+	 * How many short drama series it has (短剧). Null on a private account, and when the read
+	 * does not say.
+	 */
+	series: number | null;
+	/**
+	 * How many favorites folders (收藏夹) it shows everyone. 0 when it shows none. Null when the
+	 * read does not say.
+	 */
+	public_folders: number | null;
+	/** Whether the profile has a shop window (商品橱窗). Null when the read does not say. */
+	has_shop_window: boolean | null;
+	/** Whether it was live when the profile was read. Null on a stored profile. */
+	is_live: boolean | null;
+	/**
+	 * When the account says it goes live next, in its own words and China's time, such as 今天17:30
+	 * (today at 17:30). Null when it says none, and on stored profiles.
+	 */
+	live_schedule: string | null;
+	/**
+	 * Whether the profile shows 找我合作上星图, the button that sends brands to it on 星图
+	 * (Xingtu), Douyin's marketplace for brand deals. Null when Douyin does not say, as for many
+	 * accounts.
+	 */
+	open_to_brand_deals: boolean | null;
+	/**
+	 * The professions Douyin checked, such as 音乐人 (musician). Empty when it shows none, and null
+	 * on stored profiles, which do not keep them.
+	 */
+	qualifications: Array<string> | null;
+	/**
+	 * The award Douyin shows on the profile, such as 2026年11月精选作者 (a featured creator of
+	 * November 2026). Null when it shows none, and on stored profiles.
+	 */
+	award: string | null;
+	/** The id of its live room. Null when it is not live, and on a stored profile. */
+	live_room_id: string | null;
+};
+
+/**
+ * The post a duet (合拍) was made with. On some duets Douyin sends its id alone, and every
+ * other fact is null.
+ */
+export type DouyinDuetOriginal = {
+	/** The post's numeric id, the number at the end of its link. */
+	aweme_id: string;
+	/** The post's link. */
+	url: string;
+	/** The caption, hashtags included. Null when the post has none. */
+	caption: string | null;
+	/** When it was posted. Null when Douyin does not say. */
+	posted_at: string | null;
+	/** How many likes it has. Null when Douyin does not say. */
+	likes: number | null;
+	/** How many comments it has. Null when Douyin does not say. */
+	comments: number | null;
+	/** How many times it was shared. Null when Douyin does not say. */
+	shares: number | null;
+	/** How many people saved it to their favorites (收藏). Null when Douyin does not say. */
+	saves: number | null;
+	/** The account that published it. Null when Douyin sends only the post's id. */
+	author: DouyinVideoAuthor | null;
+};
+
+/** The effect (特效) a post was made with. */
+export type DouyinEffect = {
+	/** Douyin's numeric id of the effect. Null when Douyin does not send it. */
+	id: string | null;
+	/** The effect's name, such as 超级高清12K. */
+	name: string;
+};
+
+/** One hashtag of a caption. */
+export type DouyinHashtag = {
+	/**
+	 * Douyin's numeric id of the hashtag. Two hashtags can share a name and differ in id. Null when
+	 * Douyin sends none.
+	 */
+	id: string | null;
+	/** The hashtag without the #. */
+	name: string;
+};
+
+/** The released recording Douyin recognised in a sound. */
+export type DouyinMatchedSong = {
+	/** The recording's title, such as 海边的风 纯音乐. */
+	title: string;
+	/** The artist. Null when Douyin names none. */
+	author: string | null;
+};
+
+/** One @mention in a caption, a comment or a bio. */
+export type DouyinMention = {
+	/** The name as the text spells it, without the @. Null when the text does not spell it. */
+	name: string | null;
+	/**
+	 * The mentioned account's long id, the part after /user/ in its link. Null when Douyin does
+	 * not send it, and on stored posts, which keep the name alone.
+	 */
+	sec_uid: string | null;
+	/**
+	 * The mentioned account's numeric id. Null when Douyin does not send it, and on stored
+	 * posts.
+	 */
+	user_id: string | null;
+};
+
+/** One photo of a 图文 note. */
+export type DouyinPhoto = {
+	/** The picture file. Null when Douyin sends no link. A Douyin link expires. */
+	url: string | null;
+	/** The width in pixels. Null on stored posts, which keep no size. */
+	width: number | null;
+	/** The height in pixels. Null on stored posts, which keep no size. */
+	height: number | null;
+	/**
+	 * The short clip of a live photo (实况), an MP4 file. Null on a still photo, and on stored
+	 * posts, which do not keep it. A Douyin link expires.
+	 */
+	live_photo_url: string | null;
+};
+
+/** The place tagged on a post. */
+export type DouyinPlace = {
+	/** Douyin's id of the place. */
+	poi_id: string;
+	/** The place's name, such as a shop or a city. Null when Douyin names none. */
+	name: string | null;
+	/** The city, such as 东营市. Null when Douyin does not say. */
+	city: string | null;
+	/** The province, such as 山东省. Null when Douyin does not say. */
+	province: string | null;
+	/** The country, such as 中国. Null when Douyin does not say. */
+	country: string | null;
+	/**
+	 * The district of the city, such as 渝北区. Null when Douyin does not say, as on a whole
+	 * city.
+	 */
+	district: string | null;
+	/** The street address. Null when Douyin does not say, as on a whole city. */
+	address: string | null;
+	/**
+	 * The kinds of place it is, broadest first, such as 住宿, 客栈民宿. Empty when Douyin names
+	 * none.
+	 */
+	category: Array<string>;
+	/** The latitude in degrees. Null when Douyin does not say. */
+	lat: number | null;
+	/** The longitude in degrees. Null when Douyin does not say. */
+	lng: number | null;
+	/** How many posts are tagged at the place. Null when Douyin does not say. */
+	posts: number | null;
+	/** How many views Douyin counts for the place. Null when it does not say. */
+	views: number | null;
+	/**
+	 * The place's ranks on Douyin's lists of places, in its own words, such as
+	 * 海淀区自然景观好评榜第3名 (third best rated natural sight of the Haidian district). Empty when
+	 * Douyin names none.
+	 */
+	rankings: Array<string>;
+};
+
+/** The hot topic (热点) a post is about. */
+export type DouyinPostHotTopic = {
+	/** Douyin's id of the topic, the one `hot_search` gives a topic of its board. */
+	topic_id: string;
+	/** The topic's page on douyin.com. */
+	url: string;
+	/** The topic, in Douyin's words. */
+	word: string;
+	/**
+	 * What Douyin calls the topic on the post, such as 上升热点 (a rising topic). Null when it says
+	 * nothing.
+	 */
+	label: string | null;
+	/** The heat (热度) of the topic. Null when Douyin does not say. */
+	hot_value: number | null;
+	/** How many views Douyin counts for the topic. Null when it does not say. */
+	views: number | null;
+};
+
+/** A product a post links to in Douyin's shop. */
+export type DouyinPostProduct = {
+	/** Douyin's numeric id of the product. */
+	product_id: string;
+	/** The product's name in the shop. Null when Douyin does not send it. */
+	title: string | null;
+	/**
+	 * The short name on the post's product link, such as 云南昭通新鲜苹果. Null when it has
+	 * none.
+	 */
+	label: string | null;
+	/**
+	 * The product's page on douyin.com. Null when Douyin links only its app, as on an account's
+	 * older posts.
+	 */
+	url: string | null;
+	/** The product's picture. Null when Douyin sends none. */
+	image_url: string | null;
+	/**
+	 * The shop categories it is in, broadest first, such as 水果蔬菜, 水果, 苹果. Empty when Douyin
+	 * names none.
+	 */
+	category: Array<string>;
+	/** How many were sold. Null when Douyin does not say. */
+	sold: number | null;
+	/** How many reviews it has. Null when Douyin does not say. */
+	reviews: number | null;
+	/** Douyin's numeric id of the shop that sells it. Null when Douyin does not send it. */
+	shop_id: string | null;
+};
+
+/**
+ * The series a post is an episode of: a short drama (短剧), or a collection (合集) that Douyin
+ * also files as a series.
+ */
+export type DouyinPostSeries = {
+	/** Douyin's numeric id of the series. */
+	id: string;
+	/** The series' name. Null when Douyin does not send it. */
+	name: string | null;
+	/** What the series is about. Null when it has no description. */
+	description: string | null;
+	/** The cover picture. Null when Douyin sends none. A Douyin link expires. */
+	cover_url: string | null;
+	/** The post's place in the series, from 1. Null when Douyin does not say. */
+	episode: number | null;
+	/** How many episodes are out so far. Null when Douyin does not say. */
+	episodes: number | null;
+	/**
+	 * Whether every episode is out (集全). False while Douyin says 更新至, "updated to". Null when
+	 * it says neither.
+	 */
+	is_complete: boolean | null;
+	/**
+	 * Whether Douyin marks it as a paid series. Null when Douyin does not say, as on related
+	 * posts.
+	 */
+	is_paid: boolean | null;
+	/**
+	 * What the whole series costs, in yuan. Null on a series that is not paid, and when Douyin does
+	 * not say.
+	 */
+	price: number | null;
+	/** The genres Douyin gives it, such as 爱情. Empty when it gives none. */
+	genres: Array<string>;
+	/** The plays of all its episodes together. Null when Douyin does not say, as on most series. */
+	views: number | null;
+};
+
+/** The show (综艺 and the like) a post is an episode of, which Douyin streams whole. */
+export type DouyinPostShow = {
+	/** Douyin's numeric id of the show. */
+	id: string;
+	/** The show's title. Null when Douyin does not send it. */
+	title: string | null;
+	/** The line under the title. Null when it has none. */
+	subtitle: string | null;
+	/** What the show is about. Null when it has no description. */
+	description: string | null;
+	/** The kind of show, such as 综艺 (a variety show). Null when Douyin does not say. */
+	kind: string | null;
+	/** The genres Douyin gives it, such as 访谈 (talk). Empty when it gives none. */
+	genres: Array<string>;
+	/** The names of the people in it. Empty when Douyin names none. */
+	people: Array<string>;
+	/** Where the show is from, such as 中国大陆 (mainland China). Null when Douyin does not say. */
+	region: string | null;
+	/** When the show came out. Null when Douyin does not say. */
+	released_at: string | null;
+	/** The show's cover picture. Null when Douyin sends none. A Douyin link expires. */
+	cover_url: string | null;
+	/** The post's place in the show, from 1. Null when Douyin does not say. */
+	episode: number | null;
+	/** How many episodes the show has. Null when Douyin does not say. */
+	episodes: number | null;
+	/** The episode's title. Null when it has none. */
+	episode_title: string | null;
+	/** The moments of the episode Douyin picks out, in order. Empty when it picks none. */
+	highlights: Array<DouyinShowHighlight>;
+};
+
+/**
+ * One Douyin post (an aweme): a video or a 图文 photo note, as the creator and post reads
+ * answer it. The files a call saves with `files=` go under its `files`.
+ */
+export type DouyinPostVideo = {
+	/** The post's numeric id, the number at the end of its link. */
+	aweme_id: string;
+	/** The post's link: /video/ for a video, /note/ for a photo note. */
+	url: string;
+	/** video, or note for a post of photos (图文). */
+	kind: 'video' | 'note';
+	/**
+	 * Douyin's own number for the kind of post, such as 0 for a video and 68 for a photo note.
+	 * Null when Douyin does not send it.
+	 */
+	aweme_type: number | null;
+	/** The title Douyin shows above the caption. Null when the post has none. */
+	title: string | null;
+	/** The caption, hashtags included. Null when the post has none. */
+	caption: string | null;
+	/** When it was posted. Null when Douyin does not say. */
+	posted_at: string | null;
+	/** The hashtags in the caption, in its order and without the #. Empty when it has none. */
+	hashtags: Array<string>;
+	/** The same hashtags with Douyin's ids. Empty when it has none. */
+	hashtag_details: Array<DouyinHashtag>;
+	/** The accounts the caption mentions with an @. Empty when it mentions none. */
+	mentions: Array<DouyinMention>;
+	/**
+	 * Where it was posted from, by IP address (IP属地), such as 浙江: a province of China, or
+	 * another country. Only an account's own posts say it, and it is null in the other reads. Null
+	 * too when Douyin does not say, as for an account whose profile shows none.
+	 */
+	ip_location: string | null;
+	/** How many likes it has, as a full number. Null when Douyin does not say. */
+	likes: number | null;
+	/** How many comments it has. Null when Douyin does not say. */
+	comments: number | null;
+	/**
+	 * How many danmaku (弹幕), the comments that fly over the video, it shows. Only the read of one
+	 * post says it. Null in every other read, and when Douyin does not say, as on a photo note.
+	 */
+	danmaku_count: number | null;
+	/** How many times it was shared. Null when Douyin does not say. */
+	shares: number | null;
+	/** How many people saved it to their favorites (收藏). Null when Douyin does not say. */
+	saves: number | null;
+	/**
+	 * How many people recommended it to their friends (推荐). Null when Douyin does not say, as
+	 * on an account's newest posts.
+	 */
+	recommends: number | null;
+	/** The video's length in seconds. Null on a photo note. */
+	duration: number | null;
+	/** The video's width in pixels. Null on a photo note, whose photos each have their own. */
+	width: number | null;
+	/** The video's height in pixels. Null on a photo note, whose photos each have their own. */
+	height: number | null;
+	/** The cover picture. Null when Douyin sends none. A Douyin link expires. */
+	cover_url: string | null;
+	/**
+	 * A link that plays the video. Null on a photo note, and when Douyin sends no link that opens.
+	 * It is the file, whose link expires in hours. On a related post it is a douyin.com link that
+	 * redirects to the file.
+	 */
+	play_url: string | null;
+	/** The size of the video file in bytes. Null on a photo note, and when Douyin does not say. */
+	video_bytes: number | null;
+	/**
+	 * Every MP4 file Douyin serves of the video, the highest bitrate first, about 10 of them. Only
+	 * the read of one post carries them, and it is null in every list. Empty on a photo note.
+	 */
+	video_files: Array<DouyinVideoFile> | null;
+	/**
+	 * Douyin's short summary of what the video says. Null when it has none, and on an account's
+	 * newest posts, where Douyin leaves it out.
+	 */
+	summary: string | null;
+	/**
+	 * The video's chapters (章节), in order. Empty when it has none, and null when Douyin does not
+	 * say, as on an account's newest posts.
+	 */
+	chapters: Array<DouyinChapter> | null;
+	/** A photo note's pictures, in order. Empty on a video. */
+	photos: Array<DouyinPhoto>;
+	/** The sound that plays with the post. Null when Douyin sends none. */
+	sound: DouyinSound | null;
+	/**
+	 * The place tagged on the post. Only related posts and the posts of a sound say it. Null when
+	 * they name none, and in every other read, where Douyin leaves it out.
+	 */
+	place: DouyinPlace | null;
+	/** The collection (合集) the post is an episode of. Null when Douyin names none. */
+	collection: DouyinCollection | null;
+	/**
+	 * The series the post is an episode of, such as a short drama (短剧). Such a post names its
+	 * `collection` too. Null when Douyin names none.
+	 */
+	series: DouyinPostSeries | null;
+	/**
+	 * The products the post links to (购物). Empty when it links none, and null when Douyin does
+	 * not say, as on an account's newest posts.
+	 */
+	products: Array<DouyinPostProduct> | null;
+	/** Whether viewers may comment. Null when Douyin does not say. */
+	comments_allowed: boolean | null;
+	/**
+	 * Whether Douyin's app lets viewers save the video. False when the author turned it off, and
+	 * where Douyin blocks it, as on AI-made videos and videos over 5 minutes. Null when Douyin does
+	 * not say.
+	 */
+	download_allowed: boolean | null;
+	/**
+	 * Whether Douyin's app lets viewers make a duet (合拍) with it. False when the author turned it
+	 * off, and where Douyin blocks it, as on photo notes, videos over 3 minutes and state media. Null
+	 * when Douyin does not say.
+	 */
+	duet_allowed: boolean | null;
+	/**
+	 * The categories Douyin puts the post in, broadest first, such as 二次元, 二次元衍生,
+	 * 模型手办. Empty when it has none.
+	 */
+	tags: Array<string>;
+	/** The article (文章) the post carries. Null on any other post. */
+	article: DouyinArticle | null;
+	/**
+	 * True when Douyin marks the post as made through 星图 (Xingtu), its marketplace for brand
+	 * deals. Null when it shows no mark, which does not prove that nobody paid for it.
+	 */
+	is_brand_deal: boolean | null;
+	/**
+	 * The link to the brand's page on a post made through 星图 (Xingtu). Null when Douyin sends
+	 * none, as on most brand deals.
+	 */
+	brand_link: DouyinBrandLink | null;
+	/** The effect (特效) the post was made with. Null when Douyin names none, as on most posts. */
+	effect: DouyinEffect | null;
+	/**
+	 * The hot topic (热点) Douyin shows on the post, with its heat when the post was read. Null
+	 * when it shows none, as on most posts.
+	 */
+	hot_topic: DouyinPostHotTopic | null;
+	/**
+	 * The show the post is an episode of, such as a 综艺 (a variety show). Null on any other post.
+	 * A short drama is a `series`.
+	 */
+	show: DouyinPostShow | null;
+	/** The post this one is a duet (合拍) with. Null when it is no duet. */
+	duet_of: DouyinDuetOriginal | null;
+	/**
+	 * The label Douyin puts on the post, such as 每周精选内容 (a pick of the week). Null when it
+	 * puts none, as on most posts.
+	 */
+	label: string | null;
+	/**
+	 * The game Douyin says the post shows, such as 原神. Null when it names none, and on related
+	 * posts, where Douyin leaves it out.
+	 */
+	game: string | null;
+	/**
+	 * The notice Douyin shows on the post, in its own words, such as 作品含 AI 生成内容 (the
+	 * post holds AI-made content). It also warns of risks, such as of investing, and says when a
+	 * post is acted. Null when it shows none.
+	 */
+	notice: string | null;
+	/**
+	 * The searches Douyin suggests beside the post (大家都在搜), each once. Empty when it suggests
+	 * none, and null when it does not say, as on most reads of one post.
+	 */
+	related_searches: Array<string> | null;
+	/**
+	 * The country code of the post, such as CN. Null when Douyin leaves it out, as on many
+	 * posts.
+	 */
+	region: string | null;
+	/**
+	 * Whether the author pinned it to the top of the profile. Only an account's own posts say
+	 * it, and it is null in the other reads.
+	 */
+	is_pinned: boolean | null;
+	/**
+	 * The account that published the post. A joint post in an account's list can have another
+	 * author.
+	 */
+	author: DouyinVideoAuthor;
+	/**
+	 * The other accounts a joint post (共创) credits. Empty when one account made it, and null
+	 * when Douyin does not say, as on an account's newest posts.
+	 */
+	coauthors: Array<DouyinCoAuthor> | null;
+};
+
+/** A moment of a show's episode that Douyin picks out. */
+export type DouyinShowHighlight = {
+	/** What happens in it. */
+	title: string;
+	/** Where it starts, in seconds. */
+	start: number;
+	/** Where it ends, in seconds. Null when Douyin does not say. */
+	end: number | null;
+};
+
+/** The sound a post plays. */
+export type DouyinSound = {
+	/** Douyin's numeric id of the sound. Null when Douyin does not send it. */
+	id: string | null;
+	/**
+	 * The sound's title, such as @网易逆水寒创作的原声 for an account's own sound. Null when
+	 * Douyin names none.
+	 */
+	title: string | null;
+	/** The name of the account or artist that made the sound. Null when Douyin names none. */
+	author: string | null;
+	/**
+	 * Whether it is an account's own sound (原声) and not a song. Null on related posts, where
+	 * Douyin does not say.
+	 */
+	is_original: boolean | null;
+	/** The length in seconds. Null when Douyin does not send it. */
+	duration: number | null;
+	/** The sound file. Null when Douyin sends no link, as on some songs. */
+	play_url: string | null;
+	/**
+	 * The sound's cover picture, which is the account's profile picture on an own sound. Null when
+	 * Douyin sends none.
+	 */
+	cover_url: string | null;
+	/** The album Douyin names for the sound. Null when it names none, as on most sounds. */
+	album: string | null;
+	/**
+	 * The released recording Douyin recognised in the sound, mostly in an account's own. Null when
+	 * it names none.
+	 */
+	matched_song: DouyinMatchedSong | null;
+	/**
+	 * Why Douyin does not play the sound, in its own words, such as 该声音不可用 (this sound is not
+	 * available). Null when it gives no reason.
+	 */
+	unavailable_reason: string | null;
+};
+
+/** A post's author as the post carries it. */
+export type DouyinVideoAuthor = {
+	/** The account's long id, the part after /user/ in its link. */
+	sec_uid: string;
+	/** Douyin's numeric id of the account. Null when Douyin does not send it. */
+	user_id: string | null;
+	/**
+	 * The Douyin ID (抖音号): the handle the account picked, or the number Douyin gave it. A
+	 * list of posts can leave it out, and it then comes from another post of the same account or from
+	 * the account we saved. Null when neither has it.
+	 */
+	douyin_id: string | null;
+	/** The display name. Null when Douyin does not send it. */
+	name: string | null;
+	/**
+	 * The bio. Null when it is empty, and in an account's posts, where Douyin leaves it out. The
+	 * profile says it for every account.
+	 */
+	bio: string | null;
+	/** The profile picture, 100 x 100 pixels. Null when Douyin sends none. */
+	avatar_url: string | null;
+	/**
+	 * True when the post carries the words beside the author's badge. Null when it does not,
+	 * because Douyin leaves them out for some verified people. The profile says it for every
+	 * account.
+	 */
+	is_verified: boolean | null;
+	/** The words beside the badge, such as 网易逆水寒官方账号. Null when the post shows none. */
+	verified_reason: string | null;
+	/**
+	 * How many accounts follow the author. Only the read of one post says it, and it is null in
+	 * every list.
+	 */
+	followers: number | null;
+	/**
+	 * The likes all the author's posts received. Only the read of one post says it, and it is
+	 * null in every list.
+	 */
+	likes: number | null;
+};
+
+/** One of the MP4 files Douyin serves of a video, with its sound. */
+export type DouyinVideoFile = {
+	/** The file. The link expires 1 to 3 hours after the read. */
+	url: string;
+	/** How the picture is encoded. Every player opens h264. */
+	codec: 'h264' | 'h265';
+	/** The width in pixels. Null when Douyin does not say. */
+	width: number | null;
+	/** The height in pixels. Null when Douyin does not say. */
+	height: number | null;
+	/** Frames per second. Null when Douyin does not say. */
+	fps: number | null;
+	/** Average bits per second of picture and sound together. Null when Douyin does not say. */
+	bitrate: number | null;
+	/** The size of the file in bytes. Null when Douyin does not say. */
+	size_bytes: number | null;
+};
+
+/** The AI read of one Instagram account. Every field except `primary_niche` and the `columns` fields is always present, and a field the model could not tell is `null`. */
 export type EnrichmentResponseData = {
 	/** What kind of account it is. */
 	entity_type: 'individual_creator' | 'brand' | 'business' | 'media' | 'other';
@@ -675,7 +1545,7 @@ export type EnrichmentResponseData = {
 	columns?: {
 		/** The account's name with emoji, titles, credentials, taglines and separators removed: 'Thea Ravensholt' from 'Thea Ravensholt, MD, FAAD', 'Lirio Cobre' for a shop. */
 		display_name_clean?: string | null;
-		/** The name a cold email opens with ('Hi Thea'). */
+		/** The name to open an email with, such as Thea in 'Hi Thea'. Null when the account is not a person or a group, or its profile names nobody. */
 		greeting_name?: string | null;
 		/** Given name for the email To line. CJK names split family name last (표나린: first 나린, last 표). */
 		first_name?: string | null;
@@ -726,7 +1596,7 @@ export type EnrichmentResponseData = {
 		age_range?: ('13_17' | '18_24' | '25_34' | '35_44' | '45_54' | '55_64' | '65_plus' | 'under_13' | 'unknown') | null;
 		/** Birth year when the text states it or an age with a date ('99년생', '▷99', 'turning 30 today' with the post date). */
 		birth_year?: number | null;
-		/** The person is under 18 by stated age, birth year, school grade or a clear picture estimate. Campaign screening drops minors. */
+		/** Whether the person is under 18, by an age, birth year or school year the text states, or a child under 13 in the text or pictures. Null when nothing states an age. */
 		is_minor?: boolean | null;
 		/** Life stages of the person or people behind the account now. Never a stage of a client, friend or relative they post about. */
 		life_stage?: Array<'student' | 'engaged_or_newlywed' | 'expecting' | 'parent' | 'grandparent' | 'retired'> | null;
@@ -865,7 +1735,9 @@ export type EnrichmentResponseData = {
 		categories?: Array<string> | null;
 		/** Specific topics from a pre-computed keyword list per category; the extractor gets only the keywords of the creator's likely categories injected. */
 		sub_keywords?: Array<string> | null;
-		/** Product category ids (today's company list). For brand and shop: what it sells, filled by the model. For creators: derived from categories through the creator-to-product mapping plus recent_brand_partners. */
+		/** The names of the topics in sub_keywords, in the same order. Empty list when there are none. */
+		sub_keyword_names?: Array<string> | null;
+		/** Ids of the product categories that go with the account's `categories`, those of the main category first. They say which products suit the account's topics, not what it sells. Empty list when `categories` is empty, as it is for most brands and shops. */
 		product_categories?: Array<string> | null;
 		/** One English line for a result row or an email: who the account is (role, place or name the inputs give) and what its captions or post pictures show. Use only facts in the inputs; the profile picture shows the person, not the posts. */
 		tagline?: string | null;
@@ -914,7 +1786,7 @@ export type EnrichmentResponseData = {
 			| 'editorial'
 			| 'illustrated'
 		> | null;
-		/** Where each column's value came from, as the pipeline step that wrote it: heuristic, hint_kept, model_over_hint, model+picture, profile_names or derived. It is the trust filter for country and age, since country_source and age_source are gone. */
+		/** Where the value of each column came from. `model` is our AI model reading the text, and `model+picture` the model reading the text and pictures. `heuristic` is a rule. `hint_kept` is a value a rule found and the model agreed with, `model_over_hint` is the model's value where the two differed, and `model+hint` holds both. `profile_names` is our read of the name in the profile, and `derived` is worked out from other columns. */
 		field_sources?: Record<string, string> | null;
 		/** Version label of the column set and prompt. */
 		enrichment_version?: string | null;
@@ -923,20 +1795,1355 @@ export type EnrichmentResponseData = {
 		/** Models that filled the row. */
 		models?: Array<string> | null;
 	} & Record<string, unknown>;
+	/** Beside `columns`: the version of the column extractor that wrote them. */
+	columns_version?: string;
+	/** With `include=ai:columns`, in place of `columns` when the column extractor failed. The rest of the profile still answers. */
+	columns_error?: {
+		/** The error code. */
+		code: string;
+		/** What went wrong, in words. */
+		message: string;
+	} & Record<string, string>;
 } & Record<string, unknown>;
 
 export type ErrorEnvelope = {
 	error: ApiError;
 };
 
+/** One album of a Page. */
+export type FacebookAlbum = {
+	/** The numeric id of the album, which the album's photos are read by. */
+	id: string;
+	/** The link of the album. Null when the read gives none. */
+	url: string | null;
+	/** The name of the album, such as Cover photos. Null when it has none. */
+	title: string | null;
+	/** How many photos and videos it holds. Null when the read does not say. */
+	items: number | null;
+	/** The album's cover picture. Null when it has none. The link expires. */
+	cover_url: string | null;
+};
+
+/** The Page or person who posted a reel, post, photo or comment. */
+export type FacebookAuthor = {
+	/** The numeric id, or a pfbid for a person who hides it. */
+	id: string;
+	/** The name shown. Null when the read does not name them. */
+	name: string | null;
+	/** The name in the link, such as natgeo. Null when their link has none. */
+	username: string | null;
+	/** The link of the Page or profile. Null when the read gives none. */
+	url: string | null;
+	/** Whether it has the verified badge. Null when the read does not say. */
+	is_verified: boolean | null;
+	/**
+	 * The profile picture. A live read gives Facebook's link, which expires. Null when the read
+	 * gives none.
+	 */
+	avatar_url: string | null;
+};
+
+/** A button that opens a web page. */
+export type FacebookButton = {
+	/** The words on it, such as Learn more. Null when it has none. */
+	text: string | null;
+	/** The web page it opens. */
+	url: string;
+};
+
+/** One cue of a caption track. */
+export type FacebookCaptionLine = {
+	/** The number of the line in the track, from 1. */
+	index: number;
+	/** When the line appears, in milliseconds from the start of the video. */
+	start_ms: number;
+	/** When the line goes away, in milliseconds from the start of the video. */
+	end_ms: number;
+	/** The words of the line. */
+	text: string;
+};
+
+/** The words of a video as Facebook serves them, in the language spoken when it has them. */
+export type FacebookCaptionTrack = {
+	/** The numeric id of the video's post. Null when the read does not name it. */
+	post_id: string | null;
+	/**
+	 * The numeric id of the video, such as the number in a /reel/ link. Null when the read does not
+	 * name it.
+	 */
+	video_id: string | null;
+	/**
+	 * The language of the captions as a Facebook locale, such as en_US. Null when the words come
+	 * from the video's page, which does not name their language.
+	 */
+	language: string | null;
+	/**
+	 * True for Facebook's own machine translation, which is answered only when Facebook gives no
+	 * words in the language spoken. False for the language spoken. Null when Facebook does not say, as
+	 * for captions the Page uploaded.
+	 */
+	is_translation: boolean | null;
+	/** All the words as one text. Null when no line has words. */
+	text: string | null;
+	/**
+	 * Each line of the track with its times, in order. Empty when the words come from the video's
+	 * page, which gives them as text with no times.
+	 */
+	lines: Array<FacebookCaptionLine>;
+	/**
+	 * Whether lines holds every line of the caption file Facebook served. Null when the words come
+	 * from the video's page.
+	 */
+	complete: boolean | null;
+	/**
+	 * The caption file (SRT) on Facebook. The link expires. Null when the words come from the
+	 * video's page.
+	 */
+	source_url: string | null;
+	/** Null today. */
+	source: ('captions' | 'speech') | null;
+	/** Null today. */
+	duration_s: number | null;
+	/** Null today. */
+	has_speech: boolean | null;
+};
+
+/** A top-level comment on a post, reel or video. */
+export type FacebookComment = {
+	/** The numeric id of the comment, which post_comment_replies takes as comment_id. */
+	id: string;
+	/** The link of the comment. Null when the read gives none. */
+	url: string | null;
+	/** The words of the comment. Null when it is a photo, GIF, video or sticker alone. */
+	text: string | null;
+	/**
+	 * The photo, GIF, video or sticker in the comment. Empty when it has none, and null when the
+	 * read does not say.
+	 */
+	attachments: Array<FacebookCommentMedia> | null;
+	/** Everyone its words tag. Empty when it tags no one, and null when the read does not say. */
+	mentions: Array<FacebookMention> | null;
+	/** The language Facebook read its words as, such as en. Null when Facebook names none. */
+	language: string | null;
+	/** Whether the writer labeled it as made with AI. Null when the read does not say. */
+	is_ai_labeled: boolean | null;
+	/**
+	 * The moment of the video it was written at, in milliseconds. Null when Facebook names none, as
+	 * on a photo's comments.
+	 */
+	video_time_ms: number | null;
+	/** When it was written. Null when the read does not say. */
+	commented_at: string | null;
+	/** How many reactions it has, of every kind together. Null when the read does not say. */
+	reactions: number | null;
+	/**
+	 * Holds reactions when that count came rounded, such as 1.2K. A rounded count is cut down, so
+	 * there are at least that many. Empty when it is the full number.
+	 */
+	rounded_counts: Array<string>;
+	/**
+	 * Old name of `rounded_counts`, kept for as long as /v2 is served. True when reactions is
+	 * rounded.
+	 */
+	reactions_approximate: boolean;
+	/**
+	 * Each reaction kind with its count, most first. Empty when it has no reactions, and null when
+	 * the read names no kinds.
+	 */
+	reaction_types: Array<FacebookReaction> | null;
+	/** How many replies it has. Null when the read does not say. */
+	reply_count: number | null;
+	/** Who wrote it. */
+	author: FacebookAuthor;
+	/**
+	 * The badge beside the writer's name, as Facebook's own code, such as top_fan. Null when it
+	 * shows none.
+	 */
+	author_badge: string | null;
+	/** The numeric id of the post, reel or video it is on. Null when the read does not name it. */
+	post_id: string | null;
+	/**
+	 * Facebook's own id of the comment's thread. Sent with expansion_token, it reads the replies
+	 * too. Null when the read gives none.
+	 */
+	feedback_id: string | null;
+	/**
+	 * The token post_comment_replies takes beside feedback_id. Facebook refuses one older than 7
+	 * days. Null when the read gives none.
+	 */
+	expansion_token: string | null;
+};
+
+/** What someone put in a comment or reply beside its words. */
+export type FacebookCommentMedia = {
+	/** The numeric id of the photo, GIF, video or sticker. Null when the read gives none. */
+	id: string | null;
+	/** photo, gif, video or sticker. */
+	type: 'photo' | 'gif' | 'video' | 'sticker';
+	/** The file. Null when Facebook gave none. The link expires. */
+	url: string | null;
+	/** A video's cover picture. Null for any other type. The link expires. */
+	preview_url: string | null;
+	/** The width in pixels of the file. Null when the read does not say. */
+	width: number | null;
+	/** The height in pixels of the file. Null when the read does not say. */
+	height: number | null;
+	/** The length of a video in milliseconds. Null for any other type. */
+	duration_ms: number | null;
+	/** What Facebook wrote for screen readers about a photo or sticker. Null when it wrote none. */
+	alt_text: string | null;
+};
+
+/** One event: on a Page's events tab or its own page. */
+export type FacebookEventDetails = {
+	/** The numeric id of the event. For an event with several dates, the id of the date read. */
+	id: string;
+	/** The title the host gave the event. */
+	name: string;
+	/** The link of the event's own page on Facebook. */
+	url: string;
+	/** When it starts. Null when the read does not say. */
+	starts_at: string | null;
+	/**
+	 * When it ends. event_details gives it for an event with an end time, and it is null in
+	 * profile_events.
+	 */
+	ends_at: string | null;
+	/**
+	 * The date line as Facebook shows it, such as "Sat, 31 Oct". In event_details it also names the
+	 * time zone. Null when the read gives none.
+	 */
+	when_text: string | null;
+	/**
+	 * The name of the place, or what the host typed there, such as a link. Null when it has
+	 * none.
+	 */
+	place_name: string | null;
+	/** Facebook's id of the place. Null when the event names no place. */
+	place_id: string | null;
+	/** The city of the place, such as "New York, New York". Null when Facebook names none. */
+	city: string | null;
+	/**
+	 * The latitude of the place in degrees. event_details gives it, and it is null in
+	 * profile_events and for a place with no point on the map.
+	 */
+	latitude: number | null;
+	/**
+	 * The longitude of the place in degrees. event_details gives it, and it is null in
+	 * profile_events and for a place with no point on the map.
+	 */
+	longitude: number | null;
+	/** Whether it is an online event. Null when the read does not say. */
+	is_online: boolean | null;
+	/** Whether the host canceled it. Null when the read does not say. */
+	is_canceled: boolean | null;
+	/** Whether it was over when it was read. Null when the read does not say. */
+	is_past: boolean | null;
+	/**
+	 * The cover picture, cut small in profile_events, about 235 pixels wide. The link expires. Null
+	 * when the event has none.
+	 */
+	cover_url: string | null;
+	/**
+	 * Who hosts it, the first when there are several. Null when the read names no host.
+	 * event_details lists every host in hosts.
+	 */
+	host: FacebookEventHost | null;
+};
+
+/** A Page or person that hosts an event, or an artist who performs at it. */
+export type FacebookEventHost = {
+	/** The numeric id of the Page or person. */
+	id: string;
+	/** The name shown on the event. Null when the read does not give it. */
+	name: string | null;
+	/** The link of the Page or person. Null when the read does not give it. */
+	url: string | null;
+	/**
+	 * Whether Facebook shows a verified badge. event_details gives it for a host, and it is null in
+	 * profile_events and for a performer.
+	 */
+	is_verified: boolean | null;
+	/**
+	 * The profile picture. The link expires. event_details gives it for a host, and it is null in
+	 * profile_events and for a performer.
+	 */
+	avatar_url: string | null;
+};
+
+/** One of a page's `other_accounts`, read as the account its link opens. */
+export type FacebookLinkedAccount = {
+	/** The link as the page shows it, the same as in other_accounts. */
+	url: string;
+	/** The network the link is on, such as instagram. Null for a site that is no network we know. */
+	platform: string | null;
+	/**
+	 * The account's name in the link, with no @, such as nike, or a YouTube channel id. Null when
+	 * the link opens no account, such as a link to a post.
+	 */
+	handle: string | null;
+};
+
+/**
+ * One line a person's Intro box shows, such as a job, a school or a home town, and the Page,
+ * place or person it links to.
+ */
+export type FacebookLinkedLine = {
+	/** The line as Facebook shows it, such as "Founder at Fernhill Studio". */
+	text: string;
+	/** The linked part of the line, such as Meta. Null when the line links to nothing. */
+	name: string | null;
+	/** The numeric id of the Page, place or person it links to. Null when it links to nothing. */
+	id: string | null;
+	/** The link of the Page, place or person. Null when it links to nothing. */
+	url: string | null;
+};
+
+/** A person or Page tagged in a comment or reply. */
+export type FacebookMention = {
+	/** The numeric id, or a pfbid for a person who hides it. */
+	id: string;
+	/** The name as the words show it. Null when they show none. */
+	name: string | null;
+	/** The name in the link, such as natgeo. Null when their link has none. */
+	username: string | null;
+	/** The link of the Page or profile. Null when the read gives none. */
+	url: string | null;
+};
+
+/** One weekday of a business's hours. */
+export type FacebookOpenDay = {
+	/** The weekday, from monday to sunday. */
+	day: string;
+	/** True when it is closed all day. */
+	is_closed: boolean;
+	/**
+	 * When it is open, earliest first. Empty on a closed day, and when Facebook shows words in
+	 * place of hours.
+	 */
+	periods: Array<FacebookOpenPeriod>;
+};
+
+/** One stretch of a day a business is open, in its own local time. */
+export type FacebookOpenPeriod = {
+	/** The hour it opens, from 00:00 to 23:59, such as 11:30. */
+	opens: string;
+	/** The hour it closes, from 00:00 to 23:59. An hour at or before opens is on the next day. */
+	closes: string;
+};
+
+/** A Facebook Page or a person's profile. */
+export type FacebookPage = {
+	/** How many of 100 reviewers recommend the Page, such as 94. Null when it shows no rating. */
+	recommend_percent: number | null;
+	/** How many reviews the rating counts. Null when it shows no rating. */
+	review_count: number | null;
+	/**
+	 * The rating as Facebook shows it, such as "94% recommend (3,389 reviews)". Null when it shows
+	 * none.
+	 */
+	rating_text: string | null;
+	/**
+	 * How costly it is, from $ to $$$$. The number of signs is the level, in any currency. Null
+	 * when the Page shows none.
+	 */
+	price_range: string | null;
+	/**
+	 * Whether it was open at the time of the read, in Facebook's words, such as Closed now, Opening
+	 * soon or Always open. Null when the Page shows no hours.
+	 */
+	open_status: string | null;
+	/**
+	 * What the business offers, such as Delivery or Outdoor seating. Empty when it lists none, and
+	 * null when the read showed no Intro box.
+	 */
+	services: Array<string> | null;
+	/**
+	 * True when the Page has more services than the ones here, because its Intro box shows the
+	 * first three. profile_about gives them all.
+	 */
+	has_more_services: boolean;
+	/**
+	 * The company or organization that Facebook confirmed is responsible for the Page, such as
+	 * "NIKE, Inc.". Null when the Page shows none.
+	 */
+	confirmed_owner: string | null;
+	/**
+	 * How many people Facebook counts as talking about it now. Facebook answers a different number
+	 * on each read, up to 19% apart in one hour for NASA. Null when it shows none.
+	 */
+	talking_about: number | null;
+	/** How many people checked in there. Null when it shows none. */
+	were_here: number | null;
+	/**
+	 * The jobs a person shows, current and past. Empty when they show none and for a Page, and null
+	 * when the read showed no Intro box.
+	 */
+	work: Array<FacebookLinkedLine> | null;
+	/**
+	 * The schools a person shows. Empty when they show none and for a Page, and null when the read
+	 * showed no Intro box.
+	 */
+	education: Array<FacebookLinkedLine> | null;
+	/** Where a person says they are from. Null when they show none, and for a Page. */
+	hometown: FacebookLinkedLine | null;
+	/**
+	 * The relationship a person shows, such as "Married to Rosalind Pryce". Null when they show
+	 * none, and for a Page.
+	 */
+	relationship: FacebookLinkedLine | null;
+	/**
+	 * The month a person joined Facebook, such as 2007-05. Null when they do not show it, and for a
+	 * Page, whose creation date profile_about gives.
+	 */
+	joined_month: string | null;
+	/**
+	 * The numeric id of the Page or profile, such as 100044623170418. When Facebook names a Page by
+	 * its older Page id alone, that id stands here and page_id is null.
+	 */
+	id: string;
+	/**
+	 * The older Page id, which the Meta Ad Library and the Graph API use, such as 23497828950. Null
+	 * when the read does not name one.
+	 */
+	page_id: string | null;
+	/** The name in the link, such as natgeo. Null when the link has none. */
+	username: string | null;
+	/** The link of the Page or profile. */
+	url: string;
+	/** The name shown. Null when the read does not give it. */
+	name: string | null;
+	/** page for a Facebook Page, profile for a person's profile. Null when the read does not say. */
+	kind: ('page' | 'profile') | null;
+	/** The category under the name, such as Media/news company. Null when it shows none. */
+	category: string | null;
+	/**
+	 * The short text the Page or person wrote about themselves. Null when it shows none, and when
+	 * we saved it from its posts or reels alone.
+	 */
+	description: string | null;
+	/**
+	 * The websites in the Intro box. Empty when the box lists none, and null when the read showed
+	 * no Intro box.
+	 */
+	websites: Array<string> | null;
+	/**
+	 * The links to accounts on other networks in the Intro box, such as an Instagram profile. Empty
+	 * when the box lists none, and null when the read showed no Intro box.
+	 */
+	other_accounts: Array<string> | null;
+	/**
+	 * The network and handle of each link in other_accounts, in the same order. Empty or null when
+	 * other_accounts is.
+	 */
+	linked_accounts: Array<FacebookLinkedAccount> | null;
+	/**
+	 * The address in the Intro box, such as "Via dei Tigli 12, Rivanova, Italy". Null when it shows
+	 * none.
+	 */
+	address: string | null;
+	/**
+	 * The city a person says they live in, such as "Palo Alto, California". Null when the profile
+	 * shows none, and for a Page.
+	 */
+	current_city: string | null;
+	/** How many people follow it. Null when the read shows no count, as for many people. */
+	followers: number | null;
+	/** The follower count as Facebook shows it, such as 51M. Null when it shows none. */
+	followers_text: string | null;
+	/** How many accounts it follows. Null when the read shows no count. */
+	following: number | null;
+	/** The following count as Facebook shows it, such as 52 or 1.2K. Null when it shows none. */
+	following_text: string | null;
+	/**
+	 * Which of followers, following and review_count came rounded, such as 51M. A rounded count is
+	 * cut down, so there are at least that many. Empty when each count here is the full number.
+	 */
+	rounded_counts: Array<'followers' | 'following' | 'review_count'>;
+	/**
+	 * Old name of `rounded_counts`, kept for as long as /v2 is served. True when followers is
+	 * rounded.
+	 */
+	followers_approximate: boolean;
+	/**
+	 * Old name of `rounded_counts`, kept for as long as /v2 is served. True when following is
+	 * rounded.
+	 */
+	following_approximate: boolean;
+	/** Whether it has the verified badge. Null when the read does not say. */
+	is_verified: boolean | null;
+	/**
+	 * The profile picture. A live read gives Facebook's link, which expires. Null when the read
+	 * gives none.
+	 */
+	avatar_url: string | null;
+	/** The cover picture. The link expires. Null when the read gives none. */
+	cover_url: string | null;
+	/** The other name shown beside name, such as a person's nickname. Null when it shows none. */
+	alternate_name: string | null;
+	/**
+	 * The email address a Page prints in its Intro box, such as info@example.com. Null when it
+	 * prints none, and for a person's profile.
+	 */
+	email: string | null;
+	/**
+	 * The phone number a Page prints in its Intro box, as it writes it, such as +39 0362 000000.
+	 * Null when it prints none, and for a person's profile.
+	 */
+	phone: string | null;
+	/**
+	 * The WhatsApp number a Page prints in its Intro box, as it writes it, such as +1 555 010 0199.
+	 * Null when it prints none, and for a person's profile.
+	 */
+	whatsapp: string | null;
+	/** The link that opens a WhatsApp chat with that number. Null when whatsapp is null. */
+	whatsapp_url: string | null;
+};
+
+/** What a Page or person says about itself, in full. */
+export type FacebookPageAbout = {
+	/** How many of 100 reviewers recommend the Page, such as 94. Null when it shows no rating. */
+	recommend_percent: number | null;
+	/** How many reviews the rating counts. Null when it shows no rating. */
+	review_count: number | null;
+	/**
+	 * The rating as Facebook shows it, such as "94% recommend (3,389 reviews)". Null when it shows
+	 * none.
+	 */
+	rating_text: string | null;
+	/**
+	 * How costly it is, from $ to $$$$. The number of signs is the level, in any currency. Null
+	 * when the Page shows none.
+	 */
+	price_range: string | null;
+	/**
+	 * Whether it was open at the time of the read, in Facebook's words, such as Closed now, Opening
+	 * soon or Always open. Null when the Page shows no hours.
+	 */
+	open_status: string | null;
+	/**
+	 * What the business offers, such as Delivery or Outdoor seating. Empty when it lists none, and
+	 * null when the read showed no Intro box.
+	 */
+	services: Array<string> | null;
+	/**
+	 * True when the Page has more services than the ones here, because its Intro box shows the
+	 * first three. profile_about gives them all.
+	 */
+	has_more_services: boolean;
+	/**
+	 * The company or organization that Facebook confirmed is responsible for the Page, such as
+	 * "NIKE, Inc.". Null when the Page shows none.
+	 */
+	confirmed_owner: string | null;
+	/**
+	 * How many people Facebook counts as talking about it now. Facebook answers a different number
+	 * on each read, up to 19% apart in one hour for NASA. Null when it shows none.
+	 */
+	talking_about: number | null;
+	/** How many people checked in there. Null when it shows none. */
+	were_here: number | null;
+	/**
+	 * The jobs a person shows, current and past. Empty when they show none and for a Page, and null
+	 * when the read showed no Intro box.
+	 */
+	work: Array<FacebookLinkedLine> | null;
+	/**
+	 * The schools a person shows. Empty when they show none and for a Page, and null when the read
+	 * showed no Intro box.
+	 */
+	education: Array<FacebookLinkedLine> | null;
+	/** Where a person says they are from. Null when they show none, and for a Page. */
+	hometown: FacebookLinkedLine | null;
+	/**
+	 * The relationship a person shows, such as "Married to Rosalind Pryce". Null when they show
+	 * none, and for a Page.
+	 */
+	relationship: FacebookLinkedLine | null;
+	/**
+	 * The month a person joined Facebook, such as 2007-05. Null when they do not show it, and for a
+	 * Page, whose creation date profile_about gives.
+	 */
+	joined_month: string | null;
+	/** The numeric id of the Page or profile, such as 100044623170418. */
+	id: string;
+	/** The older Page id, such as 23497828950. Null when the read does not name one. */
+	page_id: string | null;
+	/** The name in the link, such as natgeo. Null when the link has none. */
+	username: string | null;
+	/** The link of the Page or profile. */
+	url: string;
+	/** The name shown. Null when the read does not give it. */
+	name: string | null;
+	/** The full About text. Null when the Page or person wrote none. */
+	about: string | null;
+	/** The day the Page was created, at 00:00 UTC. Null when the profile has no transparency tab. */
+	created_at: string | null;
+	/**
+	 * The id the Meta Ad Library lists the Page's ads under, which is its page_id. Null for a
+	 * person.
+	 */
+	ad_library_page_id: string | null;
+	/** Whether it runs ads on Meta's apps now. Null when the profile has no transparency tab. */
+	is_running_ads: boolean | null;
+	/**
+	 * True when the business is open day and night, which leaves business_hours empty. Null when
+	 * the Page shows no hours or services.
+	 */
+	is_always_open: boolean | null;
+	/**
+	 * When the Page last updated its hours, as Facebook words it, such as "Updated about 2 years
+	 * ago". Null when Facebook does not say, or the Page shows no hours or services.
+	 */
+	hours_updated_text: string | null;
+	/**
+	 * The business's hours, Monday first, in its own local time. Empty when it is always open or
+	 * lists services alone, and null when the Page shows no hours or services.
+	 */
+	business_hours: Array<FacebookOpenDay> | null;
+	/**
+	 * How busy the place is in each hour of the week, Monday first. Empty when Facebook shows none
+	 * for it, and null when the Page shows no hours or services.
+	 */
+	popular_hours: Array<FacebookPopularDay> | null;
+	/**
+	 * The counts that came rounded, such as 1.2K. A rounded count is cut down, so there are at
+	 * least that many. Empty when each count here is the full number.
+	 */
+	rounded_counts: Array<string>;
+};
+
+/** A Page or person in a followers or following list. */
+export type FacebookPerson = {
+	/** The numeric id, or a pfbid for a person who hides it. */
+	id: string;
+	/** The name shown. Null when the list gives none. */
+	name: string | null;
+	/** The name in the link, such as natgeo. Null when their link has none. */
+	username: string | null;
+	/** The link of the Page or profile. Null for a person who hides it. */
+	url: string | null;
+	/** Whether it has the verified badge. Null when the list does not say. */
+	is_verified: boolean | null;
+	/** The profile picture. The link expires. Null when the list gives none. */
+	avatar_url: string | null;
+	/** The line under the name, such as a city or a workplace. Null when it shows none. */
+	subtitle: string | null;
+};
+
+/** One photo on a Page's photos tab. */
+export type FacebookPhoto = {
+	/** The numeric id of the photo, the fbid in its link. */
+	id: string;
+	/** The link of the photo's page. Null when the read gives none. */
+	url: string | null;
+	/**
+	 * The description Facebook writes for screen readers, such as "May be an image of text". Null
+	 * when it has none.
+	 */
+	alt_text: string | null;
+	/** The photo. The link expires. */
+	image_url: string;
+	/** The width of image_url in pixels. Null when the read does not say. */
+	width: number | null;
+	/** The height of image_url in pixels. Null when the read does not say. */
+	height: number | null;
+	/** The smaller picture the photos tab shows. The link expires. Null when the read gives none. */
+	preview_url: string | null;
+	/** The Page or person whose photos tab it is on. Null when the read does not name them. */
+	author: FacebookAuthor | null;
+	/** When it was posted. Null without details=true, which reads the photo's own page. */
+	posted_at: string | null;
+	/** The words posted with it. Null when it has none, and without details=true. */
+	text: string | null;
+	/**
+	 * How many reactions the photo has, of every kind together. A photo of a post with several has
+	 * counts of its own. Null without details=true.
+	 */
+	reactions: number | null;
+	/**
+	 * Each reaction kind with its count, most first. Null when Facebook names no kinds, and without
+	 * details=true.
+	 */
+	reaction_types: Array<FacebookReaction> | null;
+	/** How many comments the photo has. Null without details=true. */
+	comments: number | null;
+	/** How many times the photo was shared. Null without details=true. */
+	shares: number | null;
+	/**
+	 * Which of reactions and shares Facebook sent rounded or cut, such as 10,000 for 80,460. There
+	 * are at least that many. Empty when each is the full number, and without details=true.
+	 */
+	rounded_counts: Array<'reactions' | 'shares'>;
+};
+
+/** How busy a place is over one weekday. */
+export type FacebookPopularDay = {
+	/** The weekday, from monday to sunday. */
+	day: string;
+	/**
+	 * How busy each hour is: 24 numbers, the first for midnight to 1 AM in the place's local time.
+	 * Facebook gives them no unit, so compare them with each other. 0 is an hour with no visits.
+	 */
+	traffic_by_hour: Array<number>;
+};
+
+/** One post: text or a link, a photo, a video or a reel, on a Page, a profile or a group. */
+export type FacebookPost = {
+	/** The numeric id of the post. */
+	id: string;
+	/** What the post carries. post is text alone, a link or a shared post. */
+	type: 'post' | 'photo' | 'video' | 'reel';
+	/** The link of the post. Null when the read gives none. */
+	url: string | null;
+	/** The post's own text. Null when it has none. */
+	text: string | null;
+	/**
+	 * The line Facebook sets apart from the text, such as the title of a video or "Rosalind Pryce
+	 * updated her profile picture." Null when it has none.
+	 */
+	title: string | null;
+	/** The hashtags in text, without the #. Empty when there are none. */
+	hashtags: Array<string>;
+	/** The names after an @ in text. Empty when there are none. */
+	mentions: Array<string>;
+	/** When it was posted. Null when the read does not say. */
+	posted_at: string | null;
+	/**
+	 * The date the author gave the post in place of posted_at, as exact as they gave it: 1941,
+	 * 1941-06 or 1941-06-19. Null when they gave none, and in a stored read.
+	 */
+	backdated_to: string | null;
+	/** How many reactions it has, of every kind together. Null when the read does not say. */
+	reactions: number | null;
+	/** How many comments it has. Null when the read does not say. */
+	comments: number | null;
+	/**
+	 * How many likes the same post has on Instagram, when the Page posted it to both. These are not
+	 * in reactions. Null when Facebook names none, and in a stored read.
+	 */
+	instagram_reactions: number | null;
+	/**
+	 * How many comments the same post has on Instagram, when the Page posted it to both. These are
+	 * not in comments. Null when Facebook names none, and in a stored read.
+	 */
+	instagram_comments: number | null;
+	/** How many times it was shared. Null when the read shows no share count. */
+	shares: number | null;
+	/**
+	 * How many times a video or reel was played, the number a Page's reels tab shows. Null for any
+	 * other post, and when the read does not say.
+	 */
+	views: number | null;
+	/**
+	 * A second view count of a video or reel, the number Facebook's video search shows. It is lower
+	 * than views on almost every video, and Facebook does not say which plays it leaves out. Null for
+	 * any other post, when the read does not say, and in a stored read.
+	 */
+	displayed_views: number | null;
+	/**
+	 * Which of reactions, shares and views Facebook sent rounded or cut, such as 1.4K. There are at
+	 * least that many. Empty when each is the full number.
+	 */
+	rounded_counts: Array<'reactions' | 'shares' | 'views'>;
+	/**
+	 * Old name of `rounded_counts`, kept for as long as /v2 is served. True when shares is
+	 * rounded.
+	 */
+	shares_approximate: boolean;
+	/**
+	 * Old name of `rounded_counts`, kept for as long as /v2 is served. True when views is
+	 * rounded.
+	 */
+	views_approximate: boolean;
+	/** The Page or person who posted it. Null when the read does not name them. */
+	author: FacebookAuthor | null;
+	/** The numeric id of the group it was posted in. Null for a post on a Page or profile. */
+	group_id: string | null;
+	/**
+	 * The photos and videos in the post. Facebook names the first 5 of an album. Empty
+	 * when it has none.
+	 */
+	attachments: Array<FacebookPostMedia>;
+	/**
+	 * Each reaction kind with its count, most first. Null when the read names no kinds, as when
+	 * the total is cut.
+	 */
+	reaction_types: Array<FacebookReaction> | null;
+	/** The web page the post links to. Null when it links to none, and in a stored read. */
+	link: FacebookPostLink | null;
+	/**
+	 * The product the post earns a commission on, with its shop link. Null when it names none, and
+	 * in a stored read.
+	 */
+	affiliate_link: FacebookPostLink | null;
+	/**
+	 * The photo album the post adds its photos to. Null when it names none, and in a stored
+	 * read.
+	 */
+	album: FacebookPostAlbum | null;
+	/** The post this one shares. Null when it shares none, and in a stored read. */
+	shared_post: FacebookSharedPost | null;
+	/**
+	 * How many photos and videos the post holds in all, also those attachments leaves out. Null
+	 * in a stored read.
+	 */
+	attachment_count: number | null;
+	/**
+	 * The id Facebook keeps the post's comments and reactions under. Null when the read gives
+	 * none.
+	 */
+	feedback_id: string | null;
+	/**
+	 * The other Pages that posted it together with author. Empty when there are none, and null when
+	 * the read does not say.
+	 */
+	collaborators: Array<FacebookAuthor> | null;
+	/**
+	 * The accounts its header names after "with". On a paid partnership they are the sponsors.
+	 * Empty when there are none, and null when the read does not say.
+	 */
+	tagged: Array<FacebookAuthor> | null;
+	/** Whether it has the paid partnership label. Null when the read does not say. */
+	is_paid_partnership: boolean | null;
+	/**
+	 * The group it was posted in, with its name. Null for a post on a Page or profile, and when the
+	 * read gives only group_id.
+	 */
+	group: FacebookPostGroup | null;
+	/**
+	 * The comments Facebook shows under it, at most a few. Empty when it shows none, and null when
+	 * the read does not say.
+	 */
+	top_comments: Array<FacebookComment> | null;
+	/** Its first video, with both files and its live state. Null when it has none. */
+	video: FacebookPostVideo | null;
+	/**
+	 * Whether the post is marked as made or changed with AI. Null when the read does not say, and
+	 * in a stored read.
+	 */
+	is_ai_labeled: boolean | null;
+	/**
+	 * Who said it is AI. author when the person who posted it said so, facebook when Facebook found
+	 * it. Empty when the post is not marked. Null when the read does not say, and in a stored read.
+	 */
+	ai_labeled_by: Array<'author' | 'facebook'> | null;
+	/** The song Facebook names under the author. Null when it names none, and in a stored read. */
+	song: FacebookPostSong | null;
+	/** The place the post is tagged with. Null when it has none, and in a stored read. */
+	place: FacebookPostPlace | null;
+	/**
+	 * What a post in a buy and sell group sells. Null when it sells nothing, and in a stored
+	 * read.
+	 */
+	listing: FacebookPostListing | null;
+	/** The event the post shares. Null when it shares none, and in a stored read. */
+	event: FacebookPostEvent | null;
+	/**
+	 * The link that opens a WhatsApp chat with the number the post's button names. Null when it has
+	 * no such button, and in a stored read.
+	 */
+	whatsapp_url: string | null;
+	/**
+	 * The badges a group shows beside the author's name, in Facebook's words, such as Moderator.
+	 * Empty when it shows none. Null when the read does not say, and in a stored read.
+	 */
+	author_badges: Array<string> | null;
+};
+
+/** The photo album a post adds to. */
+export type FacebookPostAlbum = {
+	/** The numeric id of the album, which album_photos takes as album_id. */
+	id: string;
+	/** The name of the album. Null when the read does not give it. */
+	title: string | null;
+	/** The link of the album. Null when the read gives none. */
+	url: string | null;
+};
+
+/**
+ * The event a post shares, as its card shows it. event_details answers its start and end
+ * times, hosts and text.
+ */
+export type FacebookPostEvent = {
+	/** The numeric id of the event, which event_details takes as event_id. */
+	id: string;
+	/** The title the host gave the event. */
+	name: string;
+	/** The link of the event's own page on Facebook. */
+	url: string;
+	/**
+	 * The date as the card shows it, such as "Sat, Dec 5" or "Sat, Jan 9, 2027 at 10:00 AM CST".
+	 * The year and the hour can be missing. Null when the card shows none.
+	 */
+	when_text: string | null;
+	/** Facebook's id of the place. Null when the event names no place. */
+	place_id: string | null;
+	/** The name or address of the place. Null when the card shows none. */
+	place_name: string | null;
+	/** Whether the host canceled it. Null when the read does not say. */
+	is_canceled: boolean | null;
+	/**
+	 * The line under the name, which can hold the kind of event and how many people answered it,
+	 * such as "Games · 291 people". Null when the card shows none.
+	 */
+	summary_text: string | null;
+	/** The cover picture. Null when the event has none. The link expires. */
+	cover_url: string | null;
+};
+
+/** The group a post is in, as the post's header names it. It shows no member count. */
+export type FacebookPostGroup = {
+	/** The numeric id of the group. */
+	id: string;
+	/** The name of the group. Null when the read does not give it. */
+	name: string | null;
+	/** The link of the group. Null when the read gives none. */
+	url: string | null;
+};
+
+/** The web page a post links to, as its card shows it. */
+export type FacebookPostLink = {
+	/** The address the card opens. */
+	url: string;
+	/** The title on the card. Null when it has none. */
+	title: string | null;
+	/** The text under the title. Null when the card shows none. */
+	description: string | null;
+	/** The picture on the card. Null when it has none. The link expires. */
+	image_url: string | null;
+};
+
+/** What a post in a buy and sell group sells, as its card shows it. */
+export type FacebookPostListing = {
+	/** Facebook's id of the listing. */
+	id: string;
+	/** The title on the card. Null when it has none. */
+	title: string | null;
+	/** The price as Facebook shows it, such as $80. Null when it shows none. */
+	price_text: string | null;
+	/** Where it is sold, such as Minneapolis, MN. Null when it names no place. */
+	location_text: string | null;
+	/** Whether it is marked as sold. Null when the read does not say. */
+	is_sold: boolean | null;
+};
+
+/** One photo or video in a post. */
+export type FacebookPostMedia = {
+	/** The numeric id of the photo or video. Null when the read gives none. */
+	id: string | null;
+	/** photo or video. */
+	type: 'photo' | 'video';
+	/**
+	 * The photo, or the video's playable file. Null when Facebook gave no file. The link
+	 * expires.
+	 */
+	url: string | null;
+	/** A video's cover picture. Null for a photo. The link expires. */
+	preview_url: string | null;
+	/**
+	 * The description of a photo for screen readers, such as "May be an image of text". Null for a
+	 * video and when it has none.
+	 */
+	alt_text: string | null;
+	/** The width in pixels. Null when the read does not say. */
+	width: number | null;
+	/** The height in pixels. Null when the read does not say. */
+	height: number | null;
+	/** The length of a video in milliseconds. Null for a photo. */
+	duration_ms: number | null;
+};
+
+/** The place a post is tagged with. */
+export type FacebookPostPlace = {
+	/** The numeric id of the place's Page. Null when Facebook gives none. */
+	id: string | null;
+	/** The name of the place, such as "Paris, France". */
+	name: string;
+	/** The link of the place's Page. Null when Facebook gives none. */
+	url: string | null;
+};
+
+/** The reactions of one post, reel or video: how many of each kind, and the first people. */
+export type FacebookPostReactions = {
+	/**
+	 * The numeric id in the post's link, a reel's or video's own number there. Null when the link
+	 * names the post by a pfbid or a share link.
+	 */
+	post_id: string | null;
+	/** The link of the post. */
+	url: string;
+	/** Facebook's own id of the post's reactions and comments. Null when the read gives none. */
+	feedback_id: string | null;
+	/**
+	 * How many reactions it has on Facebook, of every kind together. The full number, never
+	 * rounded.
+	 */
+	reactions: number;
+	/**
+	 * Each reaction kind with its full count, most first. Empty when it has no reactions. The
+	 * counts are of every kind also when the call asked for one reaction.
+	 */
+	reaction_types: Array<FacebookReaction>;
+	/**
+	 * How many likes the same post has on Instagram, when the Page posted it to both. These are not
+	 * in reactions. Null when Facebook names none.
+	 */
+	instagram_reactions: number | null;
+	/**
+	 * The first people Facebook lists, 10 at most, or the first who gave the reaction the call
+	 * asked for. Facebook shows a logged-out reader no more of them. Empty when it lists nobody, and
+	 * null when it says only the owner of the post sees who reacted, as on many big Pages.
+	 */
+	people: Array<FacebookReactor> | null;
+	/**
+	 * Whether more people reacted than people lists. Null when people is null or Facebook does not
+	 * say.
+	 */
+	has_more_people: boolean | null;
+};
+
+/** How many times a post, reel or video was shared, and the first people who shared it. */
+export type FacebookPostShares = {
+	/**
+	 * The numeric id in the post's link, a reel's or video's own number there. Null when the link
+	 * names the post by a pfbid or a share link.
+	 */
+	post_id: string | null;
+	/** The link of the post. */
+	url: string;
+	/** Facebook's own id of the post's reactions and comments. Null when the read gives none. */
+	feedback_id: string | null;
+	/** How many times it was shared. The full number, never rounded. */
+	shares: number;
+	/**
+	 * The first people Facebook names who shared it, in one short list with no next page. Empty
+	 * when it names nobody, which can happen when shares is above 0. Null when Facebook gives no
+	 * list.
+	 */
+	people: Array<FacebookSharer> | null;
+};
+
+/** The song on a post or a reel. */
+export type FacebookPostSong = {
+	/** The name of the song. */
+	title: string;
+	/** Who sings or plays it. Null when Facebook names nobody. */
+	artist: string | null;
+};
+
+/** The video of a post: its two files and whether it is live. */
+export type FacebookPostVideo = {
+	/** The numeric id of the video, such as the number in a /reel/ link. */
+	id: string;
+	/** The file in high definition. Null when Facebook gave none. The link expires. */
+	url_hd: string | null;
+	/** The file in standard definition. Null when Facebook gave none. The link expires. */
+	url_sd: string | null;
+	/** Whether it is live now. Null when the read does not say. */
+	is_live: boolean | null;
+	/** Whether it is the recording of a live video that ended. Null when the read does not say. */
+	was_live: boolean | null;
+	/** How many people watch the live video now. Null when it is not live. */
+	live_viewers: number | null;
+};
+
+/** One reaction kind on a post or comment and how many people gave it. */
+export type FacebookReaction = {
+	/** The reaction, such as like or love. */
+	kind: 'like' | 'love' | 'care' | 'haha' | 'wow' | 'sad' | 'angry';
+	/** How many people gave it. */
+	count: number;
+};
+
+/** One person who reacted to a post, as its reactions box lists them. */
+export type FacebookReactor = {
+	/** The numeric id, or a pfbid for a person who hides it. */
+	id: string;
+	/** The name shown. Null when the read does not name them. */
+	name: string | null;
+	/** The name in the link, such as natgeo. Null when their link has none. */
+	username: string | null;
+	/** The link of the Page or profile. Null when the read gives none. */
+	url: string | null;
+	/** Whether it has the verified badge. Null when the read does not say. */
+	is_verified: boolean | null;
+	/**
+	 * The profile picture. A live read gives Facebook's link, which expires. Null when the read
+	 * gives none.
+	 */
+	avatar_url: string | null;
+	/** The reaction they gave, such as like or love. Null when the box does not name it. */
+	reaction: ('like' | 'love' | 'care' | 'haha' | 'wow' | 'sad' | 'angry') | null;
+};
+
+/** One reel on a Page's reels tab. */
+export type FacebookReel = {
+	/** The numeric id of the reel's post, such as 1685668366263920. */
+	id: string;
+	/** The number in the reel's link, such as 1447510737466246. Null when the read names none. */
+	reel_id: string | null;
+	/** The link of the reel. Null when the read gives none. */
+	url: string | null;
+	/** The reel's caption. Null when it has none. */
+	text: string | null;
+	/** The hashtags in text, without the #. Empty when there are none. */
+	hashtags: Array<string>;
+	/** The names after an @ in text. Empty when there are none. */
+	mentions: Array<string>;
+	/** When it was posted. Null when the read does not say. */
+	posted_at: string | null;
+	/**
+	 * How many times the reel was played on Facebook. A Page's reels tab gives it rounded down,
+	 * such as 471000 where post and a Page's posts give 471542. details=true gives the full number,
+	 * and so does a read of a Page's reels together with its posts or videos for each reel it also
+	 * read there. Null when the read does not say.
+	 */
+	views: number | null;
+	/**
+	 * The view count as Facebook shows it, such as 1.8M. Null when it shows none, and for a reel
+	 * details=true read in full.
+	 */
+	views_text: string | null;
+	/**
+	 * How many reactions it has on Facebook, of every kind together. Null when the read does not
+	 * say.
+	 */
+	reactions: number | null;
+	/** How many comments it has. Null when the read does not say. */
+	comments: number | null;
+	/**
+	 * How many likes the same reel has on Instagram, when the Page posted it to both. These are not
+	 * in reactions. Null when Facebook names none.
+	 */
+	instagram_reactions: number | null;
+	/**
+	 * How many comments the same reel has on Instagram, when the Page posted it to both. These are
+	 * not in comments. Null when Facebook names none.
+	 */
+	instagram_comments: number | null;
+	/** How many times it was shared. Null when the read shows no share count. */
+	shares: number | null;
+	/**
+	 * Which of views, reactions and shares Facebook sent rounded or cut, such as 1.8M. There are at
+	 * least that many. Empty when each is the full number.
+	 */
+	rounded_counts: Array<'views' | 'reactions' | 'shares'>;
+	/**
+	 * Old name of `rounded_counts`, kept for as long as /v2 is served. True when views is
+	 * rounded.
+	 */
+	views_approximate: boolean;
+	/**
+	 * Old name of `rounded_counts`, kept for as long as /v2 is served. True when shares is
+	 * rounded.
+	 */
+	shares_approximate: boolean;
+	/** The length of the reel in milliseconds. Null when the read does not say. */
+	duration_ms: number | null;
+	/** The width of the video in pixels. Null when the read does not say. */
+	width: number | null;
+	/** The height of the video in pixels. Null when the read does not say. */
+	height: number | null;
+	/** The cover picture. The link expires. Null when the read gives none. */
+	thumbnail_url: string | null;
+	/** The playable video file. The link expires. Null when Facebook gave no file. */
+	video_url: string | null;
+	/** The Page or person who posted it. Null when the read does not name them. */
+	author: FacebookAuthor | null;
+	/** Whether the reel is marked as made or changed with AI. Null when the read does not say. */
+	is_ai_labeled: boolean | null;
+	/**
+	 * Who said it is AI. author when the person who posted it said so, facebook when Facebook found
+	 * it. Empty when the reel is not marked. Null when the read does not say.
+	 */
+	ai_labeled_by: Array<'author' | 'facebook'> | null;
+	/** The reel's sound. Null when the read says nothing about it. */
+	audio: FacebookReelAudio | null;
+	/**
+	 * The other Pages or people who posted it together with author. Empty when there are none, and
+	 * null when the read does not say.
+	 */
+	collaborators: Array<FacebookAuthor> | null;
+	/** Whether the reel is marked as a paid partnership. Null when the read does not say. */
+	is_paid_partnership: boolean | null;
+	/** The Page that paid for the reel. Null when it is no paid partnership. */
+	sponsor: FacebookAuthor | null;
+	/**
+	 * The button under the reel that opens a web page. Null when it has none, and in a read other
+	 * than a Page's reels.
+	 */
+	button: FacebookButton | null;
+};
+
+/** A reel's sound. */
+export type FacebookReelAudio = {
+	/**
+	 * The title of the sound, such as "BBC News Russian · Original audio". Null when Facebook gives
+	 * none.
+	 */
+	title: string | null;
+	/**
+	 * Whether the sound is the reel's own, not a song or a sound of another reel. Null when the
+	 * read does not say.
+	 */
+	is_original: boolean | null;
+};
+
+/** One photo or video of an album, or that others tagged a Page in. */
+export type FacebookSetPhoto = {
+	/** The numeric id of the photo or video. */
+	id: string;
+	/** photo or video. */
+	type: 'photo' | 'video';
+	/** The link of its page. Null when the read gives none. */
+	url: string | null;
+	/** The photo, or a video's cover picture. Null when the read gives none. The link expires. */
+	image_url: string | null;
+	/** The width of image_url in pixels. Null when the read does not say. */
+	width: number | null;
+	/** The height of image_url in pixels. Null when the read does not say. */
+	height: number | null;
+	/** When it was posted, as ISO 8601 in UTC. Null when the read does not say. */
+	posted_at: string | null;
+	/** The Page or person who posted it. Null when the read does not name them. */
+	author: FacebookAuthor | null;
+};
+
+/** The post another post shares, as its card shows it. The card shows no counts. */
+export type FacebookSharedPost = {
+	/**
+	 * The numeric id of the shared post. Null when Facebook does not name it, as for a post it no
+	 * longer shows.
+	 */
+	id: string | null;
+	/** The link of the shared post. Null when Facebook gives none. */
+	url: string | null;
+	/** The text of the shared post. Null when it has none. */
+	text: string | null;
+	/** When the shared post was posted. Null when the card does not say. */
+	posted_at: string | null;
+	/** Who posted it. Null when the card does not say. */
+	author: FacebookAuthor | null;
+	/**
+	 * The other Pages that posted it together with author. Empty when there are none, and null when
+	 * the read does not say.
+	 */
+	collaborators: Array<FacebookAuthor> | null;
+	/**
+	 * The accounts its header names after "with". Empty when there are none, and null when the read
+	 * does not say.
+	 */
+	tagged: Array<FacebookAuthor> | null;
+	/**
+	 * The id Facebook keeps the shared post's comments and reactions under. Null when the read
+	 * gives none.
+	 */
+	feedback_id: string | null;
+	/** The web page the shared post links to. Null when it links to none. */
+	link: FacebookPostLink | null;
+	/**
+	 * The product the shared post earns a commission on, with its shop link. Null when it names
+	 * none.
+	 */
+	affiliate_link: FacebookPostLink | null;
+	/** The photos and videos of the shared post. Empty when it has none. */
+	attachments: Array<FacebookPostMedia>;
+};
+
+/** One person or Page who shared a post. */
+export type FacebookSharer = {
+	/** The numeric id, or a pfbid for a person who hides it. */
+	id: string;
+	/** The name shown. Null when Facebook does not give it. */
+	name: string | null;
+};
+
+/** One video or reel on a Page's videos tab. */
+export type FacebookVideo = {
+	/** The numeric id of the video, the last number in its link. */
+	id: string;
+	/**
+	 * The numeric id of the post the video is in, as profile_posts names it. Null when the read
+	 * names none.
+	 */
+	post_id: string | null;
+	/** The link of the video. Null when the read gives none. */
+	url: string | null;
+	/** The title the Page gave the video. Null when it has none, as most reels do. */
+	title: string | null;
+	/** The text of the post the video is in. Null when it has none. */
+	text: string | null;
+	/** The hashtags in text, without the #. Empty when there are none. */
+	hashtags: Array<string>;
+	/** The names after an @ in text. Empty when there are none. */
+	mentions: Array<string>;
+	/** When it was posted, in UTC. Null when the read does not say. */
+	posted_at: string | null;
+	/** How many times it was played, as a full number. Null when the read does not say. */
+	views: number | null;
+	/**
+	 * How many reactions it has, of every kind together, as a full number. Null when the read does
+	 * not say.
+	 */
+	reactions: number | null;
+	/**
+	 * Each reaction kind with its count, most first. Empty when it has no reactions, and null when
+	 * the read names no kinds.
+	 */
+	reaction_types: Array<FacebookReaction> | null;
+	/** The length of the video in milliseconds. Null when the read does not say. */
+	duration_ms: number | null;
+	/** The width of the video in pixels. Null when the read does not say. */
+	width: number | null;
+	/** The height of the video in pixels. Null when the read does not say. */
+	height: number | null;
+	/** The cover picture. The link expires. Null when the read gives none. */
+	thumbnail_url: string | null;
+	/** The playable video file. The link expires. Null when Facebook gave no file. */
+	video_url: string | null;
+	/** The tags the Page put on the video, such as Budgeting. Empty when there are none. */
+	tags: Array<string>;
+	/** The numeric ids of the Pages tagged as its sponsors. Empty when there are none. */
+	sponsor_ids: Array<string>;
+	/** Whether it is live now. Null when the read does not say. */
+	is_live: boolean | null;
+	/** Whether it was a live video that ended. Null when the read does not say. */
+	was_live: boolean | null;
+	/** How many people watch it now. Null when it is not live. */
+	live_viewers: number | null;
+	/** The numeric id of the Page or person who posted it. Null when the read does not say. */
+	author_id: string | null;
+};
+
 /** The About this account panel. */
 export type InstagramAbout = {
+	/** The month the account joined, as YYYY-MM. Null when the panel does not name it. */
 	joined_on: string | null;
+	/** The country Instagram says the account is based in. Null when it is not shared. */
 	based_in: string | null;
+	/**
+	 * How many usernames the account had before. Instagram never names them. Null when the panel
+	 * shows no count, which is usual for an account that never changed its username but does not
+	 * prove it.
+	 */
 	former_usernames: number | null;
+	/** Whether the panel shows a Verified row. */
 	is_verified: boolean;
+	/**
+	 * The month the account got its verified badge, as YYYY-MM. Null when the panel does not name
+	 * it.
+	 */
 	verified_on: string | null;
+	/**
+	 * How many accounts Instagram lists as sharing followers with it. Null when the panel shows no
+	 * count.
+	 */
 	shared_follower_profiles: number | null;
+	/**
+	 * True when the panel links the account's running ads. Null when it does not, which does not
+	 * mean the account runs none. The Meta Ads advertiser call counts them.
+	 */
 	has_active_ads: boolean | null;
 };
 
@@ -945,27 +3152,113 @@ export type InstagramAbout = {
  * account, a post's owner, coauthor or tagged account, a commenter.
  */
 export type InstagramAccount = {
+	/** The account's numeric id. Null where the read names only the handle. */
 	id: string | null;
+	/**
+	 * The handle. Null where the read names only the id, as a tagged post does for the account you
+	 * asked for.
+	 */
 	username: string | null;
+	/** The display name. Null when the account has none or the read does not name it. */
 	full_name: string | null;
+	/** Whether it has the verified badge. Null where the read does not say. */
 	is_verified: boolean | null;
+	/**
+	 * Whether the account is private. Null where the read does not say, as on a post's likers and
+	 * tagged accounts.
+	 */
 	is_private: boolean | null;
+	/** The profile picture. Null where the read names none. An Instagram link expires. */
 	avatar_url: string | null;
+	/**
+	 * When its newest story went up, while that story is still showing. Null when it has none or
+	 * the read does not say.
+	 */
 	latest_story_at: string | null;
 };
 
-/** The sound of a reel. */
+/** The sound of a reel, or the song on a picture post. */
 export type InstagramAudio = {
+	/** The sound's id, the same on every reel that uses it. Null when Instagram names none. */
 	id: string | null;
+	/** The sound's title, or Original audio. Null when Instagram names none. */
 	title: string | null;
+	/**
+	 * The song's artist, or the handle of the account that made an original sound. Null when
+	 * Instagram names none.
+	 */
 	artist: string | null;
+	/**
+	 * The handle of the artist's Instagram account, or of the account that made an original sound.
+	 * Null when the artist has none or the read does not say.
+	 */
+	artist_username: string | null;
+	/** True on an account's own sound, false on a song. Null when the read names no sound. */
 	is_original: boolean | null;
+	/** Whether Instagram marks the sound as trending in reels. Null when the read does not say. */
+	is_trending: boolean | null;
+	/** Whether the sound is marked explicit. Null when the read does not say. */
+	is_explicit: boolean | null;
+	/**
+	 * The song's cover picture. Null on an original sound, and when Instagram gives none. An
+	 * Instagram link expires.
+	 */
+	cover_url: string | null;
+	/**
+	 * Whether Instagram's site plays the reel without its sound for a visitor who is not signed
+	 * in. Null when the read does not say.
+	 */
+	is_muted: boolean | null;
+	/**
+	 * The words the site shows when it plays the reel muted. Null when it is not muted or the
+	 * read gives none.
+	 */
+	muted_reason: string | null;
+	/**
+	 * The length of the whole song or sound in seconds. Null when the read does not say. Most
+	 * public posts give only artist_username of these details.
+	 */
+	duration: number | null;
+	/**
+	 * The song's page on Spotify. Null on an original sound, and when the read gives
+	 * none. Most public posts give only artist_username of these details.
+	 */
+	spotify_url: string | null;
+	/**
+	 * The id of the post an original sound was first in, which can be this post. Null on a song,
+	 * and when the read does not say. Most public posts give only artist_username of these
+	 * details.
+	 */
+	source_post_id: string | null;
 };
 
 /** One link in a profile's bio. */
 export type InstagramBioLink = {
+	/** The address the link opens. */
 	url: string;
+	/** The label shown for the link. Null when it has none. */
 	title: string | null;
+};
+
+/** The long video that a reel is a clip of. */
+export type InstagramClippedVideo = {
+	/** The video's numeric media id. */
+	id: string;
+	/** The video's code, the part after /p/ in its link. */
+	shortcode: string;
+	/** The video's link. */
+	url: string;
+	/** The title its owner gave it. Null when Instagram names none. */
+	title: string | null;
+	/** The length of the whole video in seconds. Null when Instagram does not say. */
+	duration: number | null;
+	/** Where in the video the reel starts, in seconds. Null when Instagram does not say. */
+	clip_starts_at: number | null;
+	/**
+	 * The video's wide cover picture. Null when Instagram gives none. An Instagram link
+	 * expires.
+	 */
+	thumbnail_url: string | null;
 };
 
 /**
@@ -974,28 +3267,90 @@ export type InstagramBioLink = {
  * neither, and the post's comments count includes the replies.
  */
 export type InstagramComment = {
+	/** The comment's numeric id. */
 	id: string;
+	/** The comment. Null when it has no text. */
 	text: string | null;
+	/** When it was written. */
 	posted_at: string | null;
+	/** How many likes it has. Null when the read does not say. */
 	likes: number | null;
+	/** The account that wrote it. Null when the read names none. */
 	author: InstagramAccount | null;
+	/**
+	 * The GIF in the comment. Null when it has none, and on a stored comment once the link has
+	 * expired, about a day after the read.
+	 */
 	gif_url: string | null;
+	/**
+	 * What the comment holds beside its words. unknown when it has no words and the read does not
+	 * say what it holds instead. Null when it is words alone.
+	 */
+	attachment: ('gif' | 'unknown') | null;
+	/** The comment's link. Null when the read does not name its post. */
+	url: string | null;
+	/**
+	 * Whether the post's owner wrote it. Null when the read does not name the post's owner, as on
+	 * a comments list read alone.
+	 */
+	is_by_owner: boolean | null;
 };
 
 /** The Facebook Page a profile links. */
 export type InstagramFacebookPage = {
+	/** The Page's numeric id. */
 	id: string;
+	/** The Page's name. Null when Instagram names none. */
 	name: string | null;
+};
+
+/** The personal Facebook profile an account links on its profile page. */
+export type InstagramFacebookProfile = {
+	/** The name on the Facebook profile. Null when Instagram names none. */
+	name: string | null;
+	/** The link to the Facebook profile. */
+	url: string;
 };
 
 /** A story highlight on a profile. */
 export type InstagramHighlight = {
+	/** The highlight's numeric id. */
 	id: string;
+	/** The title under the cover. Null when Instagram names none. */
 	title: string | null;
+	/** The cover picture. Null when Instagram gives none. An Instagram link expires. */
 	cover_url: string | null;
+	/** The account it belongs to. Null when the read names none. */
 	owner: InstagramAccount | null;
+	/**
+	 * How many stories it holds. Null in the list of an account's highlights, which does not
+	 * say.
+	 */
 	story_count: number | null;
+	/** Its stories. Null in the list of an account's highlights, which does not carry them. */
 	stories: Array<InstagramStory> | null;
+};
+
+/** A reel that a post links to, such as a clip of a long video or the next part of a reel. */
+export type InstagramLinkedReel = {
+	/** The reel's numeric media id. */
+	id: string;
+	/** The reel's code, the part after /reel/ in its link. */
+	shortcode: string;
+	/** The reel's link. */
+	url: string;
+	/** The words the owner put on the link. Null when there are none. */
+	link_text: string | null;
+	/**
+	 * How many times it was played. Null when Instagram does not say, as on a reel that another
+	 * reel links to.
+	 */
+	views: number | null;
+	/**
+	 * Its cover picture. Null when Instagram gives none, as on a reel that another reel links to.
+	 * An Instagram link expires.
+	 */
+	thumbnail_url: string | null;
 };
 
 /**
@@ -1006,60 +3361,255 @@ export type InstagramHighlight = {
  * one.
  */
 export type InstagramMedia = {
+	/** image or video. */
 	kind: 'image' | 'video';
+	/**
+	 * The file. A video is an mp4 with sound, which can be smaller than the upload. An Instagram
+	 * link expires.
+	 */
 	url: string;
+	/** The width in pixels of the file url opens. Null when the read does not say. */
 	width: number | null;
+	/** The height in pixels of the file url opens. Null when the read does not say. */
 	height: number | null;
+	/** The length in seconds. Null on an image, and on a video when the read does not say. */
 	duration: number | null;
+	/** Whether the video has sound. Null on an image, and on a video when the read does not say. */
+	has_audio: boolean | null;
+	/**
+	 * The text that describes this picture or slide to a screen reader. Null when the read gives
+	 * none.
+	 */
+	alt_text: string | null;
+	/**
+	 * The slide's own caption, which a carousel can have beside the post's. Null when it has none,
+	 * and on a post that is no carousel.
+	 */
+	caption: string | null;
 };
 
 /** The place a post or story is tagged at. */
 export type InstagramPlaceTag = {
+	/** The place's id, which the location calls take. Null when Instagram names none. */
 	id: string | null;
+	/** The place's name. Null when Instagram names none. */
 	name: string | null;
+	/** The latitude in degrees. Null when Instagram gives none. */
 	lat: number | null;
+	/** The longitude in degrees. Null when Instagram gives none. */
 	lng: number | null;
+	/** The street address. Null when the read gives none, as on most reads by link. */
+	address: string | null;
+	/** The city. Null on most posts, because Instagram gives it only for some. */
+	city: string | null;
 };
 
 /** A feed post, carousel or reel. */
 export type InstagramPost = {
+	/** The post's numeric media id. */
 	id: string;
+	/** The post's code, the part after /p/ or /reel/ in its link. */
 	shortcode: string;
+	/** The post's link. */
 	url: string;
+	/** When it was posted. */
 	posted_at: string | null;
+	/** image, video or carousel. A reel is a video. Null when Instagram does not say. */
 	kind: ('image' | 'video' | 'carousel') | null;
+	/**
+	 * Where Instagram shows it, such as feed, clips (a reel), carousel_container, igtv or longform.
+	 * Null when Instagram does not say.
+	 */
 	product_type: string | null;
+	/** The caption. Null when it has none. */
 	caption: string | null;
+	/** The title its owner gave a long video. Null when the read names none. */
+	title: string | null;
+	/** The web link its owner put on the post. Null when the read names none. */
+	link: string | null;
+	/** The series the video is an episode of. Null when the read names none. */
+	series: InstagramSeries | null;
+	/** Whether the caption was edited. Null when the read does not say. */
 	caption_edited: boolean | null;
+	/** The hashtags in the caption, without the #. */
 	hashtags: Array<string>;
+	/** The handles in the caption, without the @. */
 	mentions: Array<string>;
+	/**
+	 * The text that describes the picture to a screen reader, written by the owner or by
+	 * Instagram. Null when the read gives none.
+	 */
 	alt_text: string | null;
+	/**
+	 * How many likes it has on Instagram. The likes of its copy on Facebook are in facebook_likes
+	 * alone. On a read by link of a few posts, mostly reels from before November 2025, and in an
+	 * account's tagged posts, it can include them. Null when the owner hid the count, and when the
+	 * read gives only the sum with Facebook.
+	 */
 	likes: number | null;
+	/** Whether the owner hid the like count. Null when the read does not say. */
 	likes_hidden: boolean | null;
+	/**
+	 * How many comments it has on Instagram, replies included. The comments of its copy on Facebook
+	 * are in facebook_comments alone. In an account's tagged posts it can include them. Null when the
+	 * read does not say, and when it gives only the sum with Facebook.
+	 */
 	comments: number | null;
+	/**
+	 * How many times a reel or video was played on Instagram. The plays of its copy on Facebook are
+	 * in facebook_views alone. Null on a picture, when the read finds no count, as on a live read by
+	 * link of a reel far down its owner's reels list or on a keyword's reels that only Instagram's
+	 * signed-in search shows, and when it gives only the sum with Facebook.
+	 */
 	views: number | null;
+	/**
+	 * The views of a long video and of the reels it links to, added together, as Instagram counts
+	 * them. Null when it links to none, and when the read does not say.
+	 */
+	combined_views: number | null;
+	/**
+	 * When we read views, on a stored answer. Null on a live answer, and when our store keeps no
+	 * time for the count.
+	 */
 	views_read_at: string | null;
+	/**
+	 * When we read likes and comments, on a stored answer. Null on a live answer, and when our
+	 * store keeps no time for the counts.
+	 */
 	counts_read_at: string | null;
+	/** How many times it was shared. Null when the read does not say, as on most reads by link. */
 	shares: number | null;
+	/**
+	 * How many times it was reposted. Null when the read does not say, as on most reads by
+	 * link.
+	 */
 	reposts: number | null;
+	/**
+	 * The likes of its copy on Facebook, which likes does not count. Null when the read does not
+	 * say, as on most reads by link.
+	 */
 	facebook_likes: number | null;
+	/**
+	 * The comments of its copy on Facebook, which comments does not count. Null when the read does
+	 * not say, as on most reads by link.
+	 */
 	facebook_comments: number | null;
+	/**
+	 * The plays of its copy on Facebook, which views does not count. Null when it has no copy
+	 * there, and when the read does not say, as on most reads by link and an account's list of
+	 * posts.
+	 */
+	facebook_views: number | null;
+	/**
+	 * How many reels remix it. Null on a picture, and when the read does not say, as on most reads
+	 * by link and an account's list of posts.
+	 */
+	remixes: number | null;
+	/** Whether its comments are off. Null when the read does not say. */
 	comments_disabled: boolean | null;
+	/**
+	 * Whether its owner pinned it to the top of their profile. False on a post that only a
+	 * co-author pinned. Null when the read cannot tell, as for one of an owner's newest posts, where
+	 * Instagram may not say who pinned it.
+	 */
 	is_pinned: boolean | null;
+	/** Whether Instagram labels it a paid partnership. Null when the read does not say. */
 	is_paid_partnership: boolean | null;
+	/**
+	 * The brands named in the paid partnership label, empty when there is no label. Null when the
+	 * read does not say, as on a paid post read by link, where Instagram leaves the brand out.
+	 */
 	paid_partners: Array<InstagramAccount> | null;
+	/**
+	 * The label Instagram shows on how the picture or video was made, such as AI content or Likely
+	 * made with AI. A few posts carry Captured with a camera instead, so read the words. Null when
+	 * it shows none.
+	 */
 	ai_label: string | null;
+	/**
+	 * How Instagram came to its AI note on the post, as it writes it, such as SELF_DISCLOSURE_FLOW,
+	 * AI_CREATED or AI_EDITED. A post can have one and show no ai_label. Null when the read does not
+	 * say, as on a read by link.
+	 */
+	ai_label_method: string | null;
+	/**
+	 * The camera glasses it was made with, by the name Instagram shows, such as Ray-Ban Meta
+	 * glasses. Null when the read names none, as on most reads by link.
+	 */
+	camera_glasses: string | null;
+	/**
+	 * Instagram's code for the model of those glasses, such as hammerhead or zebra. It tells apart
+	 * models that share a name. Null when the read names none, as on most reads by link.
+	 */
+	camera_glasses_model: string | null;
+	/** The handles Instagram names under Liked by. Null when the read names none. */
 	liked_by: Array<string> | null;
+	/** The topics Instagram shows on the post's page. Null on a list read. */
 	topics: Array<string> | null;
+	/** The account that posted it. Null when the read names none. */
 	owner: InstagramPostOwner | null;
+	/** The other accounts that posted it together. Empty when the read names none. */
 	coauthors: Array<InstagramAccount>;
+	/** The accounts tagged on the picture or video. Empty when the read names none. */
 	tagged: Array<InstagramTag>;
+	/**
+	 * The shop products the post tags, each once, a carousel's slides together. They are not the
+	 * account's shop, which no read answers. Empty when it tags none. Null when the read does not
+	 * say, as on a read by link.
+	 */
+	product_tags: Array<InstagramProductTag> | null;
+	/** The place it is tagged at. Null when the read names none. */
 	location: InstagramPlaceTag | null;
+	/**
+	 * The sound of a reel, or the song on a picture post. Null when there is none, and when the
+	 * read names none, as a logged-out read does for a picture post.
+	 */
 	audio: InstagramAudio | null;
+	/** The cover picture. Null when the read gives none. An Instagram link expires. */
 	thumbnail_url: string | null;
+	/** The length of the video in seconds. Null on a picture or a carousel. */
 	video_duration: number | null;
+	/**
+	 * The language Instagram hears in the video, as a code such as en or ko. Null when it names
+	 * none, and when the read does not say, as on most reads by link and an account's list of
+	 * posts.
+	 */
+	spoken_language: string | null;
+	/**
+	 * Instagram's own captions of the video, an SRT file. Null on most posts, because Instagram
+	 * gives it only for some. The link expires.
+	 */
+	subtitles_url: string | null;
+	/**
+	 * The width in pixels Instagram gives for the upload, which can be larger than the files in
+	 * media. Null when the read does not say.
+	 */
+	original_width: number | null;
+	/** The height in pixels Instagram gives for the upload. Null when the read does not say. */
+	original_height: number | null;
+	/**
+	 * The picture or video, or each slide of a carousel in order. A logged-out posts list gives
+	 * a carousel's cover only, and slide_count says how many slides it has.
+	 */
 	media: Array<InstagramMedia>;
+	/** How many slides a carousel has. Null on other posts, and when the read does not say. */
+	slide_count: number | null;
+	/**
+	 * The account's reels that the post links to. Empty when it links to none. Null on most
+	 * posts, because Instagram gives it only for some.
+	 */
+	linked_reels: Array<InstagramLinkedReel> | null;
+	/**
+	 * The long video this reel is a clip of. Null when it is no clip, and on most reads of one
+	 * post, because Instagram gives it only for some. An account's list of posts can name it too.
+	 */
+	clip_of: InstagramClippedVideo | null;
+	/**
+	 * A larger copy of the video, picture and sound apart. Null when media already holds the
+	 * largest one.
+	 */
 	largest_video: InstagramVideoRendition | null;
+	/** The first comments, as the post's own page shows them. Null on a list read. */
 	preview_comments: Array<InstagramComment> | null;
 };
 
@@ -1068,82 +3618,269 @@ export type InstagramPost = {
  * names it.
  */
 export type InstagramPostOwner = {
+	/** The account's numeric id. Null where the read names only the handle. */
 	id: string | null;
+	/** The handle. */
 	username: string | null;
+	/** The display name. Null when the account has none or the read does not name it. */
 	full_name: string | null;
+	/** Whether it has the verified badge. Null where the read does not say. */
 	is_verified: boolean | null;
+	/** Whether the account is private. Null where the read does not say. */
 	is_private: boolean | null;
+	/** The profile picture. Null where the read names none. An Instagram link expires. */
 	avatar_url: string | null;
+	/**
+	 * When its newest story went up, while that story is still showing. Null when it has none or
+	 * the read does not say.
+	 */
 	latest_story_at: string | null;
+	/**
+	 * How many followers it has. Only stored posts have it, and it is null on a live read, which
+	 * does not send it.
+	 */
 	followers: number | null;
+	/** followers, when Instagram sent it rounded, such as 12M. Empty when it is the full number. */
+	rounded_counts: Array<string>;
+};
+
+/** A shop product tagged on a post's picture or video. */
+export type InstagramProductTag = {
+	/** The product's id at Instagram. Null when Instagram names none. */
+	id: string | null;
+	/** The product's name. Null when Instagram names none. */
+	name: string | null;
+	/**
+	 * The price it sells for now, as Instagram prints it with its currency, such as $22.50. Null
+	 * when Instagram names none.
+	 */
+	price: string | null;
+	/**
+	 * The price before a discount, as Instagram prints it. The same as price when there is no
+	 * discount. Null when Instagram names none.
+	 */
+	full_price: string | null;
+	/** The product's page in the merchant's own shop. Null when Instagram names none. */
+	url: string | null;
+	/** The product's picture. Null when Instagram gives none. An Instagram link expires. */
+	image_url: string | null;
+	/** The account that sells it. Null when Instagram names none. */
+	merchant: InstagramAccount | null;
 };
 
 /** One account's own profile page. */
 export type InstagramProfile = {
+	/** The account's numeric id. Null where the read names only the handle. */
 	id: string | null;
+	/** The handle. */
 	username: string;
+	/** The name shown above the bio. Null when the account has none or the read does not name it. */
 	full_name: string | null;
+	/** The bio text. Null when the bio is empty or the read does not carry it. */
 	biography: string | null;
-	bio_mentions: Array<string>;
-	bio_hashtags: Array<string>;
+	/**
+	 * The handles tagged in the bio, without @. Empty when it tags none, null when the read carries
+	 * no bio.
+	 */
+	bio_mentions: Array<string> | null;
+	/**
+	 * The hashtags in the bio, without #. Empty when it has none, null when the read carries no
+	 * bio.
+	 */
+	bio_hashtags: Array<string> | null;
+	/** How many accounts follow it. Null when the read does not say. */
 	followers: number | null;
+	/** How many accounts it follows. Null when the read does not say. */
 	following: number | null;
+	/** How many posts it has. Null on the logged-out profile, which does not send the count. */
 	posts: number | null;
+	/**
+	 * When posts was read, if it comes from an earlier read than the rest. Null when this read
+	 * counted the posts itself.
+	 */
 	posts_read_at: string | null;
+	/**
+	 * Which of followers, following and posts Instagram sent rounded, such as 21K. Empty when each
+	 * is the full number.
+	 */
+	rounded_counts: Array<'followers' | 'following' | 'posts'>;
+	/** Old name of `rounded_counts`, kept for as long as /v2 is served. */
 	approximate_counts: Array<'followers' | 'following' | 'posts'>;
+	/** Whether it has the verified badge. Null when the read does not say. */
 	is_verified: boolean | null;
+	/**
+	 * Whether the badge comes with a paid Meta Verified plan. Null when the read does not say, as
+	 * on the logged-out profile.
+	 */
+	has_meta_verified: boolean | null;
+	/** Whether the account is private. Null when the read does not say. */
 	is_private: boolean | null;
+	/**
+	 * personal, business or creator. Null when the read does not say, as on the logged-out
+	 * profile.
+	 */
 	account_type: ('personal' | 'business' | 'creator') | null;
+	/** Whether account_type is business. Null when account_type is null. */
+	is_business: boolean | null;
+	/**
+	 * The label under the name, such as Personal blog. Null when it shows none or the read does not
+	 * say.
+	 */
 	category: string | null;
+	/** The profile picture. Null when the read carries none. An Instagram link expires. */
 	avatar_url: string | null;
-	links: Array<InstagramBioLink>;
-	pronouns: Array<string>;
+	/**
+	 * The links in the bio, in the order shown. Empty when it has none, null when the read does not
+	 * carry them.
+	 */
+	links: Array<InstagramBioLink> | null;
+	/**
+	 * The pronouns on the profile. Empty when it shows none, null when the read does not carry
+	 * them.
+	 */
+	pronouns: Array<string> | null;
+	/** Whether it has posted reels. Null when the read does not say. */
 	has_reels: boolean | null;
+	/**
+	 * The Threads handle on the profile's Threads badge. Null when it shows no badge or the read
+	 * does not say.
+	 */
 	threads_username: string | null;
+	/**
+	 * When its newest story went up, while that story is still showing. Null when it has none or
+	 * the read does not say.
+	 */
+	latest_story_at: string | null;
+	/** The Facebook Page the profile links. Null when it links none or the read does not say. */
 	facebook_page: InstagramFacebookPage | null;
+	/**
+	 * The personal Facebook profile it links instead of a Page. Null when it links none or the read
+	 * does not say.
+	 */
+	facebook_profile: InstagramFacebookProfile | null;
+	/**
+	 * Whether the owner turned off showing the profile on other websites. Null when the read does
+	 * not say, as on the logged-out profile.
+	 */
 	embeds_disabled: boolean | null;
+	/**
+	 * What Instagram says when it hides the profile from some people, such as an age limit. Null
+	 * when it says nothing.
+	 */
 	restriction: string | null;
+	/** The age that restriction asks for, in years, such as 21. Null when it names none. */
+	minimum_age: number | null;
+	/**
+	 * Whether Instagram marks it as the account of someone who has died. Null when the read does
+	 * not say.
+	 */
+	is_memorialized: boolean | null;
+	/** Whether it shows story highlights. Null when the read does not say. */
+	has_highlights: boolean | null;
+	/**
+	 * The account's id on Meta's side, which starts with 1784 and is the one the Instagram Graph
+	 * API uses. Null when the read does not carry it.
+	 */
 	fbid: string | null;
+};
+
+/** The series of videos a post is an episode of, as its owner grouped them. */
+export type InstagramSeries = {
+	/** The series' id at Instagram. Null when Instagram names none. */
+	id: string | null;
+	/** The series' name. Null when Instagram names none. */
+	title: string | null;
+	/** Which episode the post is, from 1. Null when Instagram does not say. */
+	episode: number | null;
+	/** How many episodes the series has. Null when Instagram does not say. */
+	episodes: number | null;
+	/** The series' cover picture. Null when Instagram gives none. An Instagram link expires. */
+	thumbnail_url: string | null;
 };
 
 /** The post or reel a story shares. */
 export type InstagramSharedPost = {
+	/** The post's code, the part after /p/ or /reel/ in its link. */
 	shortcode: string;
+	/** reel or post. Null when Instagram calls it something else. */
 	kind: ('reel' | 'post') | null;
 };
 
 /** A current story or a slide inside a highlight. */
 export type InstagramStory = {
+	/** The story's numeric id. */
 	id: string;
+	/** The story's code. Null when Instagram names none. */
 	shortcode: string | null;
+	/** When it was posted. */
 	posted_at: string | null;
+	/**
+	 * When it stops showing as a story, 24 hours after it was posted. A highlight keeps it after
+	 * that.
+	 */
 	expires_at: string | null;
+	/** image or video. */
 	kind: 'image' | 'video';
+	/** The picture or video file. Null when Instagram gives none. An Instagram link expires. */
 	media_url: string | null;
+	/** The length in seconds. Null on an image. */
 	video_duration: number | null;
+	/** The accounts mentioned on it. Empty when it mentions none. */
 	mentions: Array<InstagramStoryMention>;
+	/**
+	 * The link sticker's address as Instagram sends it, through its l.instagram.com redirect. Null
+	 * when it has no link sticker.
+	 */
 	link: string | null;
+	/**
+	 * The address the link sticker opens, without Instagram's redirect and its fbclid. Null when it
+	 * has no link sticker.
+	 */
+	link_url: string | null;
+	/** The hashtags on its hashtag stickers, without #. Empty when it has none. */
 	hashtags: Array<string>;
+	/** The place on its location sticker. Null when it has none. */
 	location: InstagramPlaceTag | null;
+	/** The post or reel it shares. Null when it shares none. */
 	shared_post: InstagramSharedPost | null;
+	/**
+	 * The song on its music sticker. Null when it has none, or when Instagram names neither title
+	 * nor artist.
+	 */
 	music: InstagramStoryMusic | null;
+	/** Whether Instagram labels it as a paid partnership. Null when the read does not say. */
 	is_paid_partnership: boolean | null;
+	/**
+	 * The brands named in the paid partnership label. Empty when it names none, null when the read
+	 * does not say.
+	 */
 	paid_partners: Array<InstagramAccount> | null;
+	/** The description of the picture for screen readers. Null on a video. */
 	alt_text: string | null;
+	/**
+	 * The picture, or a video's cover. Null when Instagram gives none. An Instagram link
+	 * expires.
+	 */
 	thumbnail_url: string | null;
+	/** The account whose story it is. Null when the read names none. */
 	owner: InstagramAccount | null;
+	/** The account whose story this one reshares. Null when it reshares none. */
 	reshared_from: InstagramAccount | null;
 };
 
 /** An account mentioned on a story. */
 export type InstagramStoryMention = {
+	/** The handle. */
 	username: string;
+	/** The display name. Null when Instagram names none. */
 	full_name: string | null;
 };
 
 /** The song on a story's music sticker. */
 export type InstagramStoryMusic = {
+	/** The song's title. Null when Instagram names none. */
 	title: string | null;
+	/** The song's artist. Null when Instagram names none. */
 	artist: string | null;
 };
 
@@ -1152,30 +3889,163 @@ export type InstagramStoryMusic = {
  * top).
  */
 export type InstagramTag = {
+	/** The tagged account. */
 	account: InstagramAccount;
+	/**
+	 * How far the tag sits from the left edge, from 0 to 1. Instagram sends 0 for most tags on a
+	 * video. Null when the read gives no position.
+	 */
 	x: number | null;
+	/**
+	 * How far the tag sits from the top edge, from 0 to 1. Instagram sends 0 for most tags on a
+	 * video. Null when the read gives no position.
+	 */
 	y: number | null;
 };
 
 /** A video's largest rendition: a video-only stream and its separate sound stream. */
 export type InstagramVideoRendition = {
+	/** The video track alone, without sound. An Instagram link expires. */
 	video_url: string;
+	/** The sound track that goes with it. Null on a silent video. An Instagram link expires. */
 	audio_url: string | null;
+	/** The width in pixels. Null when Instagram does not say. */
 	width: number | null;
+	/** The height in pixels. Null when Instagram does not say. */
 	height: number | null;
 };
 
+/** The LinkedIn article an Article Ad shows. */
+export type LinkedInAdArticle = {
+	/** The article's title. Null when the ad shows none. */
+	title: string | null;
+	/** The article's first words, cut short. Null when the ad shows none. */
+	summary: string | null;
+	/**
+	 * The article's link on LinkedIn. Null when detail_read is false, and when the ad's page
+	 * links none.
+	 */
+	url: string | null;
+	/** The newsletter it came out in. Null when it is in none. */
+	newsletter_name: string | null;
+	/** The newsletter's picture. The link expires. Null when it is in none. */
+	newsletter_logo_url: string | null;
+};
+
+/** A button of the ad. */
+export type LinkedInAdButton = {
+	/** The words on the button, such as Learn more. Null when it has none. */
+	text: string | null;
+	/**
+	 * opens_page: it opens a web page. starts_conversation: it answers in the member's LinkedIn
+	 * messages. Null when the ad does not say.
+	 */
+	action: ('opens_page' | 'starts_conversation') | null;
+	/**
+	 * The page it opens. Null when LinkedIn does not show the link, as for a Message Ad's
+	 * buttons.
+	 */
+	url: string | null;
+};
+
+/** One card of a Carousel Ad. */
+export type LinkedInAdCard = {
+	/** The words under the card's picture. Null when it has none. */
+	headline: string | null;
+	/** The card's picture. The link expires. Null when it has none. */
+	image_url: string | null;
+	/** The page the card opens. Null when detail_read is false, or when the card opens none. */
+	link_url: string | null;
+};
+
 export type LinkedInAdCountryShare = {
+	/** The country, such as Poland. Null when the page gives none. */
 	country: string | null;
+	/** The country's two-letter code, such as PL. Null for a name we cannot match to a code. */
+	country_code: string | null;
+	/**
+	 * The share of impressions as LinkedIn prints it, such as 18% or < 1%. Null when the page
+	 * gives none.
+	 */
 	share: string | null;
+	/** share as a whole number, such as 18. Null when LinkedIn prints < 1%. */
 	percent: number | null;
 };
 
+/** The document of a Document Ad. */
+export type LinkedInAdDocument = {
+	/** The document's title. Null when it has none. */
+	title: string | null;
+	/** How many pages it has. Null when the ad does not say. */
+	page_count: number | null;
+	/**
+	 * The whole document as a PDF. The link expires. Null in a list, and when LinkedIn's files did
+	 * not open.
+	 */
+	pdf_url: string | null;
+	/**
+	 * The picture of every page in order, in the largest size. The links expire. Empty in a list,
+	 * where image_urls holds the first three, and when LinkedIn's files did not open.
+	 */
+	page_image_urls: Array<string>;
+	/**
+	 * The text of every page in order, an empty string for a page with none. Empty where
+	 * page_image_urls is.
+	 */
+	page_texts: Array<string>;
+};
+
+/** The LinkedIn event an Event Ad shows. */
+export type LinkedInAdEvent = {
+	/** The event's name. Null when the ad shows none. */
+	title: string | null;
+	/**
+	 * The event's page on LinkedIn. Null when detail_read is false, and when the ad's page links
+	 * none.
+	 */
+	url: string | null;
+	/** When it starts, in UTC. Null when time_text gives no time in UTC. */
+	starts_at: string | null;
+	/** When it ends, in UTC. Null when time_text gives no end in UTC. */
+	ends_at: string | null;
+	/** The time line as LinkedIn prints it. Null when the ad shows none. */
+	time_text: string | null;
+	/** Who holds it. Null when the ad does not say. */
+	organizer: string | null;
+	/** Online or the place. Null when the ad does not say. */
+	location: string | null;
+};
+
 export type LinkedInAdImpressions = {
+	/** The range as LinkedIn prints it, such as 500k-1M. Null when we have only min and max. */
 	label: string | null;
+	/** The low end of the range, such as 500000. 0 for < 1k. */
 	min: number | null;
+	/** The high end of the range, such as 1000000. Null for an open-ended range such as > 1M. */
 	max: number | null;
+	/**
+	 * The share of impressions per country, as the ad's page lists them. Empty when the page
+	 * lists none.
+	 */
 	by_country: Array<LinkedInAdCountryShare>;
+	/**
+	 * Whether the ad's page says the shares per country are still to come, which takes LinkedIn up
+	 * to 48 hours.
+	 */
+	by_country_pending: boolean;
+};
+
+/** The job posting a Job Ad shows. */
+export type LinkedInAdJob = {
+	/** The job's title. */
+	title: string;
+	/** The company that hires. Null when the ad does not say. */
+	company: string | null;
+	/**
+	 * The job's place, such as St Louis, Missouri, United States. Null when the ad does not
+	 * say.
+	 */
+	location: string | null;
 };
 
 /**
@@ -1183,116 +4053,549 @@ export type LinkedInAdImpressions = {
  * (`detail_read` false): no run dates, impressions or targeting.
  */
 export type LinkedInAdLibraryAd = {
+	/** The Ad Library id of the ad. */
 	id: string;
+	/** The ad's page in the Ad Library. */
 	url: string;
+	/** Who runs the ad. Null when the ad names nobody. */
 	advertiser: LinkedInAdvertiser | null;
+	/**
+	 * Who paid for the ad, from Paid for by. Null when detail_read is false, or when the ad
+	 * names nobody.
+	 */
 	paid_by: string | null;
+	/**
+	 * The member whose post the advertiser runs as this ad. Null when the ad is the advertiser's
+	 * own, and on an older saved read.
+	 */
+	posted_by: LinkedInAdPoster | null;
+	/** The member a Message Ad is sent as. Null for other ads, and on an older saved read. */
+	sender: LinkedInAdSender | null;
+	/**
+	 * The kind of ad, such as Single Image Ad, Video Ad or Document Ad. Null when the ad does
+	 * not say.
+	 */
 	format: string | null;
+	/**
+	 * LinkedIn's own code for the kind of ad, such as SPONSORED_STATUS_UPDATE. Null when the ad
+	 * does not say.
+	 */
 	creative_type: string | null;
+	/**
+	 * The headline under the picture or video, or the title of the article, event or job. Null when
+	 * the ad shows none.
+	 */
 	headline: string | null;
+	/**
+	 * The line under the headline, or above the pictures of a Spotlight or Follow Company Ad. Null
+	 * when the ad shows none, and on an older saved read.
+	 */
+	description: string | null;
+	/** The ad's text. Null when it shows none. */
 	text: string | null;
+	/**
+	 * Whether text is cut short and ends in …, as in most search results. Read the ad by its id
+	 * for the whole text.
+	 */
 	text_truncated: boolean;
+	/** The links of the video and the pictures in the ad. They expire. Empty when it shows none. */
 	media_urls: Array<string>;
-	video_url?: string | null;
-	image_urls?: Array<string>;
+	/**
+	 * The video file. The link expires. Null when the ad has no video, and when detail_read is
+	 * false, where a video ad has only its cover picture.
+	 */
+	video_url: string | null;
+	/**
+	 * Every file LinkedIn gives for the video, best quality first; video_url is the first. Empty
+	 * when the ad has no video. Null when detail_read is false, and on an older saved read.
+	 */
+	video_files: Array<LinkedInAdVideoFile> | null;
+	/**
+	 * The links of the ad's pictures, or a video's cover picture. They expire. Empty when it
+	 * shows none.
+	 */
+	image_urls: Array<string>;
+	/**
+	 * The words on the ad's first button, such as Learn more. Null when the ad has no button, when
+	 * detail_read is false, and on an older saved read.
+	 */
+	cta_text: string | null;
+	/**
+	 * Every button of the ad. Empty when it has none. Null when detail_read is false, and on an
+	 * older saved read.
+	 */
+	buttons: Array<LinkedInAdButton> | null;
+	/**
+	 * Where the ad's picture, headline or button leads, on LinkedIn too. LinkedIn shows the link
+	 * only for ads it shows in the EU or Brazil, so it is null for others, for a carousel whose cards
+	 * link apart, when detail_read is false, and on an older saved read.
+	 */
+	link_url: string | null;
+	/**
+	 * The links, mentions and hashtags in text. Empty when it has none. Null when detail_read is
+	 * false, and on an older saved read.
+	 */
+	text_links: Array<LinkedInAdLink> | null;
+	/** The cards of a Carousel Ad in order. Empty for other ads. Null on an older saved read. */
+	cards: Array<LinkedInAdCard> | null;
+	/** The document of a Document Ad. Null for other ads, and on an older saved read. */
+	document: LinkedInAdDocument | null;
+	/** The article of an Article Ad. Null for other ads, and on an older saved read. */
+	article: LinkedInAdArticle | null;
+	/** The event of an Event Ad. Null for other ads, and on an older saved read. */
+	event: LinkedInAdEvent | null;
+	/**
+	 * The job posting a Job Ad shows. Null for other ads, for a Job Ad that shows no one posting,
+	 * and on an older saved read.
+	 */
+	job: LinkedInAdJob | null;
+	/**
+	 * The ad's other versions, whose first is in the fields above. Empty when it has one. Null when
+	 * detail_read is false, and on an older saved read.
+	 */
+	versions: Array<LinkedInAdVersion> | null;
+	/**
+	 * The links in the ad to pages outside LinkedIn. Empty when it shows none, as on most
+	 * search cards, where detail_read is false.
+	 */
 	destination_urls: Array<string>;
+	/**
+	 * The first day the ad ran, as YYYY-MM-DD. Null when detail_read is false, or when the ad
+	 * does not say.
+	 */
 	started_on: string | null;
+	/**
+	 * The last day the ad ran, as YYYY-MM-DD. For an ad that still runs, it is the day we read
+	 * it or the day before. Null when started_on is.
+	 */
 	ended_on: string | null;
+	/**
+	 * Whether the ad was running when it was read, which last_seen_at dates on a stored ad.
+	 * LinkedIn shows no such mark. It counts as running when ended_on is at most 2 days before the
+	 * read. Null when started_on is.
+	 */
+	is_active: boolean | null;
+	/**
+	 * Whole days from started_on to ended_on, or to the read while the ad runs. Null when
+	 * started_on is.
+	 */
+	days_active: number | null;
+	/**
+	 * When we last saw the ad in the Ad Library, on a stored ad. Null on a live read, which sees
+	 * the ad as it answers.
+	 */
+	last_seen_at: string | null;
+	/**
+	 * How often the ad was shown, as a range. Null when detail_read is false, or when the ad
+	 * does not say.
+	 */
 	impressions: LinkedInAdImpressions | null;
+	/** Whom the ad is aimed at. Null when detail_read is false, or when the ad does not say. */
 	targeting: LinkedInAdTargeting | null;
+	/**
+	 * Whether we read the ad's own page. When false, the ad comes from a search card, with no
+	 * run dates, impressions or targeting.
+	 */
 	detail_read: boolean;
 };
 
+/** A link, mention or hashtag in the ad's text. */
+export type LinkedInAdLink = {
+	/** The linked words, such as #AI or a company's name. Null when the link has none. */
+	text: string | null;
+	/** Where it leads. Null when it is no web address. */
+	url: string | null;
+};
+
+/** The member whose post an advertiser runs as an ad. */
+export type LinkedInAdPoster = {
+	/** The member's name. Null when the ad shows none. */
+	name: string | null;
+	/**
+	 * The member's name in the profile link, linkedin.com/in/<handle>. Null when detail_read is
+	 * false, whose card links no profile.
+	 */
+	handle: string | null;
+	/** The link of the member's profile. Null when detail_read is false. */
+	url: string | null;
+	/** The line under the member's name. Null when the member has none. */
+	headline: string | null;
+	/** The member's photo. The link expires. Null when the ad shows none. */
+	photo_url: string | null;
+};
+
 export type LinkedInAdSegments = {
+	/** What the ad is aimed at, such as English. Empty when the ad lists none. */
 	includes: Array<string>;
+	/** What the ad leaves out. Empty when the ad lists none. */
 	excludes: Array<string>;
+};
+
+/** The member a Message Ad is sent as. */
+export type LinkedInAdSender = {
+	/** The sender's name. */
+	name: string;
+	/** The sender's photo. The link expires. Null when the ad shows none. */
+	photo_url: string | null;
 };
 
 /** The targeting the Ad Library shows for an ad. */
 export type LinkedInAdTargeting = {
+	/** The languages the ad is aimed at. Null when the ad lists none. */
 	languages: LinkedInAdSegments | null;
+	/** The places the ad is aimed at. Null when the ad lists none. */
 	locations: LinkedInAdSegments | null;
+	/**
+	 * Whether the ad uses LinkedIn's Audience targeting. LinkedIn does not say which audience.
+	 * Null when the ad does not say.
+	 */
 	audience: LinkedInAdTargetingUse | null;
+	/**
+	 * Whether the ad uses Demographic targeting. LinkedIn does not say which. Null when the ad
+	 * does not say.
+	 */
 	demographic: LinkedInAdTargetingUse | null;
+	/**
+	 * Whether the ad uses Company targeting. LinkedIn does not say which companies. Null when
+	 * the ad does not say.
+	 */
 	company: LinkedInAdTargetingUse | null;
+	/**
+	 * Whether the ad uses Education targeting. LinkedIn does not say which. Null when the ad
+	 * does not say.
+	 */
 	education: LinkedInAdTargetingUse | null;
+	/**
+	 * Whether the ad uses Job targeting. LinkedIn does not say which jobs. Null when the ad
+	 * does not say.
+	 */
 	job: LinkedInAdTargetingUse | null;
+	/**
+	 * Whether the ad uses Member Interests and Traits targeting. LinkedIn does not say which.
+	 * Null when the ad does not say.
+	 */
 	member_interests_and_traits: LinkedInAdTargetingUse | null;
 };
 
 /** Whether the ad targets or excludes by this kind of fact. */
 export type LinkedInAdTargetingUse = {
+	/** Whether the ad picks people by this. */
 	targeted: boolean;
+	/** Whether the ad leaves people out by this. */
 	excluded: boolean;
+};
+
+/** Another version of the same ad. */
+export type LinkedInAdVersion = {
+	/** The version's headline. Null when it shows none. */
+	headline: string | null;
+	/** The line under its headline. Null when it shows none. */
+	description: string | null;
+	/** The version's text. Null when it shows none. */
+	text: string | null;
+	/** Where its picture, headline or button leads. Null when it links nowhere. */
+	link_url: string | null;
+	/** The words on its first button. Null when it has none. */
+	cta_text: string | null;
+	/** Its video file. The link expires. Null when it has none. */
+	video_url: string | null;
+	/** Its pictures, or its video's cover picture. The links expire. Empty when it shows none. */
+	image_urls: Array<string>;
+};
+
+/** One file of an ad's video, in one quality. */
+export type LinkedInAdVideoFile = {
+	/** The link of the file. It expires. */
+	url: string;
+	/** The file's media type, such as video/mp4. Null when LinkedIn gives none. */
+	type: string | null;
+	/** Bits per second, such as 985456. Higher is better quality. Null when LinkedIn gives none. */
+	bitrate: number | null;
 };
 
 /** Who runs an ad: a company page or a member. */
 export type LinkedInAdvertiser = {
+	/** company or member. Null on an ad from keyword search, whose card does not say. */
 	kind: ('company' | 'member') | null;
+	/** The advertiser's numeric company id. Null for a member, and on an ad from keyword search. */
 	id: string | null;
+	/**
+	 * A member advertiser's name in the profile link, linkedin.com/in/<handle>. Null for a
+	 * company.
+	 */
 	handle: string | null;
+	/**
+	 * The advertiser's name. An older saved list can hold the member whose post a company runs as
+	 * an ad. Null when the ad shows none.
+	 */
 	name: string | null;
+	/**
+	 * The link of the advertiser's page or profile. Null on an ad from a search or a company's
+	 * ads list, whose card links none.
+	 */
 	url: string | null;
+	/**
+	 * The line under a member advertiser's name, such as CEO & Founder. Null for a company, and
+	 * on an older saved read.
+	 */
+	headline: string | null;
+	/** The advertiser's logo or photo. The link expires. Null when the ad shows none. */
 	logo_url: string | null;
 };
 
 /** A page a company page lists under Affiliated pages: a subsidiary or a showcase page. */
 export type LinkedInAffiliatedPage = {
+	/** The page's name in its link. */
 	handle: string;
-	kind: ('company' | 'showcase') | null;
+	/**
+	 * company for a company page, school for a school's, showcase for a showcase page, which a
+	 * company opens for one brand or product. Null on an older saved read, which has only the
+	 * handle.
+	 */
+	kind: LinkedInPageKind | null;
+	/** The link of the page. Null on an older saved read. */
 	url: string | null;
+	/** The page's name. Null on an older saved read. */
 	name: string | null;
+	/** The industry the card shows. Null when it shows none. */
 	industry: string | null;
+	/** The city and region the card shows. Null when it shows none. */
 	location: string | null;
+	/** The page's logo. The link expires. Null when the card shows none. */
 	logo_url: string | null;
+	/**
+	 * The page's numeric company id, which the company jobs and company ads calls take. The card
+	 * does not show it, so it comes from the companies we have stored. Null when we have not stored
+	 * this one.
+	 */
+	company_id: string | null;
+	/**
+	 * How many members followed the page when we last read the count, which can be days or months
+	 * ago, because the card does not show it. Null when we have not stored the page or its count.
+	 */
+	followers: number | null;
+	/** followers, when LinkedIn sent it rounded, such as 28M. Empty when it is the full number. */
+	rounded_counts: Array<string>;
+};
+
+/** A license or certificate of a member. */
+export type LinkedInCertification = {
+	/** The name of the certificate. */
+	name: string | null;
+	/** Who issued it. Null when the profile does not say. */
+	issuer: string | null;
+	/** The LinkedIn page of the issuer. Null when the profile links none. */
+	issuer_url: string | null;
+	/** The issuer's logo. The link expires. Null when the profile shows none. */
+	issuer_logo_url: string | null;
+	/**
+	 * When it was issued, as precise as LinkedIn shows it, YYYY-MM or YYYY. Null when it shows
+	 * no date.
+	 */
+	issued_on: string | null;
+	/** When it expires, in the same form. Null when LinkedIn shows no date. */
+	expires_on: string | null;
+	/** The certificate's own number. Null when the profile shows none. */
+	credential_id: string | null;
+	/** The link that shows the certificate. Null when the member gave none. */
+	credential_url: string | null;
 };
 
 /** A comment on a post, one of the first ones its page shows to a logged-out visitor. */
 export type LinkedInComment = {
+	/** The numeric id of the comment. */
 	id: string;
+	/**
+	 * LinkedIn's own name for the comment, `urn:li:comment:(urn:li:activity:<post id>,<id>)`, or
+	 * with `urn:li:ugcPost` under an article.
+	 */
 	urn: string;
+	/**
+	 * The link of the comment, as LinkedIn's own Copy link gives it. It opens the post. Null on a
+	 * comment we read before we kept what the link needs.
+	 */
+	url: string | null;
+	/** The text of the comment. Null when it has none, such as one with only a picture. */
 	text: string | null;
+	/** When it was written, in UTC. Null when the page gives no time. */
 	commented_at: string | null;
+	/** How many reactions of every kind it has. Null when the page shows no number. */
 	reactions: number | null;
+	/**
+	 * The pictures in the comment. The links expire. Empty when it has none. Null on an older
+	 * saved read and once the links have expired.
+	 */
+	image_urls: Array<string> | null;
+	/** Who wrote it. Null when the page names nobody. */
 	author: LinkedInCommentAuthor | null;
 };
 
 export type LinkedInCommentAuthor = {
+	/** member for a person, company for a company page. Null when the page gives only a name. */
 	kind: ('member' | 'company') | null;
+	/** The commenter's name in the profile or page link. Null when the page links none. */
 	handle: string | null;
+	/** The link of the commenter's profile or page. Null when handle is. */
 	url: string | null;
+	/** The commenter's name. Null when the page gives none. */
 	name: string | null;
+	/**
+	 * The line under the name, such as Product Designer. Null when the page shows none, as on most
+	 * comments, and on an older saved read.
+	 */
+	headline: string | null;
+	/**
+	 * The profile photo or company logo. The link expires. Null when the page shows none, and on
+	 * an older saved read.
+	 */
+	photo_url: string | null;
 };
 
-/** A company page, as a logged-out visitor sees it. */
-export type LinkedInCompany = {
+/** The post a member's comment is on, as the comment's link names it. */
+export type LinkedInCommentedPost = {
+	/** The post's numeric activity id. */
 	id: string;
-	urn: string;
-	handle: string;
+	/** The link of the post. */
 	url: string;
+	/**
+	 * The name in the profile or page link of who posted it. The link does not say whether that is
+	 * a person or a company. Null when the link names nobody.
+	 */
+	author_handle: string | null;
+};
+
+/**
+ * A company page, as a logged-out visitor sees it. A school's page and a showcase page answer
+ * here too, told apart by kind.
+ */
+export type LinkedInCompany = {
+	/** The numeric company id, which the company jobs and company ads calls take. */
+	id: string;
+	/** LinkedIn's own name for the company, `urn:li:organization:<id>`. */
+	urn: string;
+	/** The page's name in its link, linkedin.com/company/<handle>. */
+	handle: string;
+	/**
+	 * company for a company page, school for a school's, showcase for a showcase page, which a
+	 * company opens for one brand or product. Null on an older saved read.
+	 */
+	kind: LinkedInPageKind | null;
+	/** The link of the page. */
+	url: string;
+	/** The company's name. Null when the read gave none. */
 	name: string | null;
+	/** The company's own line under its name. Null when the page shows none. */
+	tagline: string | null;
+	/** The About text of the page. Null when the page shows none. */
 	about: string | null;
+	/**
+	 * The industry LinkedIn lists, in the page's own language, such as Software Development.
+	 * Null when the page shows none.
+	 */
 	industry: string | null;
+	/**
+	 * The company size as the page prints it, in its own language, such as 5,001-10,000
+	 * employees. The company picks this band itself. Null when the page shows none.
+	 */
 	size: string | null;
+	/** The lowest number of employees in size. Null when size is null or names no number. */
 	size_min: number | null;
+	/**
+	 * The highest number of employees in size. Null for an open-ended size such as 10,001+
+	 * employees, and when size is null or names no number.
+	 */
 	size_max: number | null;
+	/**
+	 * How many LinkedIn members list the company as their employer. It can differ from size,
+	 * which the company picks. Null when the page shows no number.
+	 */
 	associated_members: number | null;
+	/**
+	 * The city, region or address of the headquarters, as the page prints it. Null when the
+	 * page shows none.
+	 */
 	headquarters: string | null;
+	/**
+	 * The headquarters' two-letter ISO 3166 country code, such as US. Null when the page gives
+	 * none.
+	 */
 	country: string | null;
+	/**
+	 * LinkedIn's Type, in the page's own language, such as Privately Held or Public Company.
+	 * Null when the page shows none.
+	 */
 	company_type: string | null;
+	/** The year the company says it was founded. Null when the page shows none. */
 	founded_year: number | null;
+	/** What the company lists under Specialties. Empty when it lists none. */
 	specialties: Array<string>;
+	/** The company's own website. Null when the page links none. */
 	website: string | null;
+	/** The company's logo. The link expires. Null when the page shows none. */
 	logo_url: string | null;
+	/**
+	 * The wide picture at the top of the page. The link expires. Null when the page shows none,
+	 * and on an older saved read.
+	 */
+	cover_url: string | null;
+	/** How many members follow the page. Null when the page shows no number. */
 	followers: number | null;
+	/** followers, when LinkedIn sent it rounded, such as 28M. Empty when it is the full number. */
+	rounded_counts: Array<string>;
+	/**
+	 * The offices listed under Locations, in the page's order. Empty when the page lists none.
+	 * Null on an older saved read.
+	 */
+	locations: Array<LinkedInCompanyLocation> | null;
+	/**
+	 * The products listed under Products. Empty when the page lists none. Null on an older saved
+	 * read.
+	 */
+	products: Array<LinkedInCompanyProduct> | null;
+	/**
+	 * The pages listed under Affiliated pages, such as subsidiaries and showcase pages. Empty
+	 * when the page lists none.
+	 */
 	affiliated_pages: Array<LinkedInAffiliatedPage>;
+	/**
+	 * The pages LinkedIn shows under Similar pages, usually 10. Empty when it shows none. Null on
+	 * an older saved read.
+	 */
+	similar_companies: Array<LinkedInSimilarPage> | null;
 };
 
 /** A company page with every post it shows, newest first, and figures over them. */
 export type LinkedInCompanyFeed = {
+	/** The company page. */
 	company: LinkedInCompany;
+	/**
+	 * The posts and reposts the page shows, newest first. LinkedIn shows about 10 to a visitor
+	 * who is not logged in. Empty when it shows none.
+	 */
 	posts: Array<LinkedInCompanyPagePost>;
+	/** Figures over posts. Null on a saved read that has none. */
 	stats: LinkedInPostingStats | null;
+};
+
+/** An office a company page lists under Locations. */
+export type LinkedInCompanyLocation = {
+	/** The whole address as the page prints it, its lines joined with commas. */
+	text: string;
+	/** The street, building and floor. Null when the page gives only the city. */
+	street: string | null;
+	/** The city. Null when we could not tell the parts of the address apart; read text then. */
+	city: string | null;
+	/**
+	 * The state, province or region as the company wrote it, such as CA or Bavaria. Null when
+	 * the page gives none.
+	 */
+	region: string | null;
+	/** The postal code. Null when the page gives none. */
+	postal_code: string | null;
+	/** The two-letter ISO 3166 country code, such as US. Null when the page gives none. */
+	country: string | null;
+	/** Whether LinkedIn marks the office Primary, the company's headquarters. */
+	is_headquarters: boolean;
 };
 
 /**
@@ -1301,26 +4604,73 @@ export type LinkedInCompanyFeed = {
  * comments.
  */
 export type LinkedInCompanyPagePost = {
+	/** The post's numeric activity id. On a repost it is the original post's. */
 	id: string;
+	/** LinkedIn's own name for the post, `urn:li:activity:<id>`. */
 	urn: string;
+	/** The link of the post. Null when the page links none. */
 	url: string | null;
-	shown_as: 'post' | 'repost';
+	/** Who wrote the post, so on a repost the original author. Null when the page names nobody. */
 	author: LinkedInCompanyPagePostAuthor | null;
+	/** The text of the post. Null when it has none. */
 	text: string | null;
+	/**
+	 * When it was posted, in UTC. On a repost it is when the original was posted. Null on an
+	 * older saved read that gave no time.
+	 */
 	posted_at: string | null;
+	/**
+	 * When it was reposted, in UTC. Null on a post by the one whose list it is, and on a repost
+	 * the page gives no separate time for, as every repost on a member's profile.
+	 */
 	reposted_at: string | null;
+	/**
+	 * What the post shows: image, video, article (a link with its preview card), or text for
+	 * any other post.
+	 */
 	format: 'text' | 'image' | 'video' | 'article';
+	/**
+	 * How many reactions of every kind it has, likes included. On a repost it is the original
+	 * post's. Null when the page shows no number.
+	 */
 	reactions: number | null;
+	/**
+	 * How many comments it has. On a repost it is the original post's. Null when the page shows
+	 * no number of reactions or comments.
+	 */
 	comments: number | null;
+	/**
+	 * Which of reactions and comments LinkedIn sent rounded, such as 11K. Empty when each is
+	 * the full number.
+	 */
+	rounded_counts: Array<'reactions' | 'comments'>;
+	/** The hashtags in text, without the #. Empty when it has none. */
 	hashtags: Array<string>;
+	/** The first picture of an image post. The link expires. Null on any other post. */
 	image_url: string | null;
+	/**
+	 * The link the post shares, with its preview card. Null when it shares none, and on an older
+	 * saved read.
+	 */
+	article: LinkedInPostArticle | null;
+	/**
+	 * The document the post shows a page at a time, such as a slide deck. Null when it shows none,
+	 * when only the post it reposts shows one, and on an older saved read.
+	 */
+	document: LinkedInPostDocument | null;
+	/** post when the company posted it, repost when it reposted someone's post. */
+	shown_as: 'post' | 'repost';
 };
 
 /** Who posted a post a company page shows, as its card names them. */
 export type LinkedInCompanyPagePostAuthor = {
+	/** What posted it: member, company, showcase (a showcase page) or school. */
 	kind: 'member' | 'company' | 'showcase' | 'school';
+	/** The author's name in the profile or page link. */
 	handle: string;
+	/** The link of the author's profile or page. */
 	url: string;
+	/** The author's name. Null when the page gives none. */
 	name: string | null;
 };
 
@@ -1330,41 +4680,280 @@ export type LinkedInCompanyPagePostAuthor = {
  * as the module or the Google result shows them.
  */
 export type LinkedInCompanyPerson = {
+	/** The person's name in the profile link, linkedin.com/in/<handle>. */
 	handle: string;
+	/** The link of the profile. */
 	url: string;
+	/** The person's name. Null when the read gave none. */
 	name: string | null;
+	/**
+	 * The line after the name in a Google result, such as Advisor at Fernhill Studio. Null when the
+	 * result has none, and usually for a person the company page names.
+	 */
 	headline: string | null;
+	/**
+	 * The place a Google result names. Null when it names none, and for people from the company
+	 * page.
+	 */
 	location: string | null;
+	/**
+	 * How we found the person. company_page: the company page names them. search_says_current:
+	 * a Google result says they work there now. search_mentions: a Google result names the
+	 * company, maybe as a past job.
+	 */
 	match: LinkedInPersonMatch;
 };
 
-/** The employer a job posting names. */
-export type LinkedInJobCompany = {
-	id: string | null;
-	handle: string | null;
+/** A product a company page lists under Products. */
+export type LinkedInCompanyProduct = {
+	/** The product's name. Null when the card shows none. */
 	name: string | null;
+	/** The link of the product's page on LinkedIn. */
+	url: string;
+	/**
+	 * LinkedIn's category of the product, such as Knowledge Management Software. Null when the
+	 * card shows none.
+	 */
+	category: string | null;
+	/**
+	 * What the company writes about the product. Null when the page lists several products, whose
+	 * cards have no text.
+	 */
+	description: string | null;
+	/** The product's picture. The link expires. Null when it has none. */
+	image_url: string | null;
+};
+
+/** One school of a member. */
+export type LinkedInEducation = {
+	/** The school. Null when the profile names none. */
+	school: LinkedInMemberPage | null;
+	/** The degree, such as Ph.D. Null when the profile shows none. */
+	degree: string | null;
+	/** The subject, such as Psychology. Null when the profile shows none. */
+	field_of_study: string | null;
+	/** The grade as the member wrote it. Null when the profile shows none. */
+	grade: string | null;
+	/**
+	 * When it started, as precise as LinkedIn shows it, YYYY or YYYY-MM. Null when it shows no
+	 * start.
+	 */
+	started_on: string | null;
+	/** When it ended or should end, in the same form. Null when LinkedIn shows no end. */
+	ended_on: string | null;
+	/** Clubs and activities at the school. Null when the profile shows none. */
+	activities: string | null;
+	/** What the member wrote about it. Null when they wrote nothing. */
+	description: string | null;
+};
+
+/** One job of a member. */
+export type LinkedInExperience = {
+	/** The job title. */
+	title: string | null;
+	/** The employer. Null when the profile names none. */
+	company: LinkedInMemberPage | null;
+	/** Where the job is, as the member wrote it. Null when the profile shows none. */
+	location: string | null;
+	/**
+	 * When it started, as precise as LinkedIn shows it, YYYY-MM or YYYY. Null when it shows no
+	 * date.
+	 */
+	started_on: string | null;
+	/** When it ended, in the same form. Null for a current job, and when LinkedIn shows no date. */
+	ended_on: string | null;
+	/** Whether the profile shows it as a current job. Null when it does not say. */
+	is_current: boolean | null;
+	/**
+	 * How long it lasted as LinkedIn prints it, such as 2 years 4 months. Null when it shows
+	 * none.
+	 */
+	duration: string | null;
+	/** What the member wrote about it. Null when they wrote nothing. */
+	description: string | null;
+};
+
+/** The member who posted a job and takes messages about it. */
+export type LinkedInHiringPerson = {
+	/** The member's name in their link, linkedin.com/in/<handle>, which the profile call takes. */
+	handle: string | null;
+	/** The member's name. Null when the posting shows none. */
+	name: string | null;
+	/** The link of their profile. */
+	url: string;
+	/** Their profile photo. The link expires. Null when the posting shows none. */
+	photo_url: string | null;
+};
+
+/** An honor or award of a member. */
+export type LinkedInHonor = {
+	/** The name of the award. */
+	title: string | null;
+	/** Who gave it. Null when the profile does not say. */
+	issuer: string | null;
+	/**
+	 * When it was given, as precise as LinkedIn shows it, YYYY-MM or YYYY. Null when it shows no
+	 * date.
+	 */
+	issued_on: string | null;
+	/** What the member wrote about it. Null when they wrote nothing. */
+	description: string | null;
+};
+
+/** The employer a job posting names. */
+export type LinkedInJobEmployer = {
+	/** LinkedIn's numeric company id. Null when the posting does not give it, as in a job search. */
+	id: string | null;
+	/**
+	 * The company page's name in its link, linkedin.com/company/<handle>. Null when the posting
+	 * links none.
+	 */
+	handle: string | null;
+	/** The employer's name. Null when the posting gives none. */
+	name: string | null;
+	/**
+	 * The company's logo. The link expires. Null when the posting shows none, on every job of
+	 * also_viewed, and on a stored posting.
+	 */
+	logo_url: string | null;
 };
 
 /** One job posting from its own page. */
 export type LinkedInJobPosting = {
+	/** The numeric id of the job posting. */
 	id: string;
+	/** The link of the job posting. */
 	url: string;
+	/** The job title. Null when the read gave none. */
 	title: string | null;
-	company: LinkedInJobCompany | null;
+	/** The employer. Null when the posting names none. */
+	company: LinkedInJobEmployer | null;
+	/** Where the job is, as the posting prints it, such as Redmond, WA. Null when it shows none. */
 	location: string | null;
+	/**
+	 * When it was posted, in UTC. When posted_at_approximate is true, we worked it out from
+	 * posted_text. Null when the posting gives no time.
+	 */
 	posted_at: string | null;
+	/**
+	 * true when posted_at is worked out from words such as 1 week ago. false when LinkedIn gave
+	 * the date, or when posted_at is null.
+	 */
 	posted_at_approximate: boolean;
+	/**
+	 * The age as the posting prints it, such as 1 week ago. Null when it shows none, and on a
+	 * posting read only from a job list.
+	 */
 	posted_text: string | null;
+	/** Such as Full-time or Contract. Null when the posting shows none. */
 	employment_type: string | null;
+	/**
+	 * Such as Mid-Senior level, or LinkedIn's own Not Applicable. Null when the posting shows
+	 * none.
+	 */
 	seniority_level: string | null;
+	/**
+	 * The employer's industries in one line, such as Software Development. Null when the
+	 * posting shows none.
+	 */
 	industries: string | null;
+	/**
+	 * The full text of the posting. Null when we have read the job only from a list, and on
+	 * every job of a stored list.
+	 */
 	description: string | null;
+	/**
+	 * The number of applicants, when the posting gives it, such as 66 applicants. Null when it
+	 * gives a limit instead or shows nothing.
+	 */
 	applicants: number | null;
+	/**
+	 * The number in Over 200 applicants, so more than that many applied. Null when the posting
+	 * does not say over.
+	 */
 	applicants_over: number | null;
+	/**
+	 * The number in Under 10 applicants or Be among the first 25 applicants, so fewer than that
+	 * many applied. Null when the posting says neither.
+	 */
 	applicants_under: number | null;
+	/** The line about applicants as the posting prints it. Null when it shows none. */
 	applicants_text: string | null;
+	/**
+	 * Whether the posting says it no longer takes applications. Null on a stored posting read
+	 * only from a job list.
+	 */
 	closed: boolean | null;
+	/**
+	 * When we first saw a stored posting closed, in UTC. Null while it is open, and on a live
+	 * read.
+	 */
 	closed_seen_at: string | null;
+	/**
+	 * The pay the posting prints. Most print none, and then it is null, as it is on a stored
+	 * posting. The description can still name a pay.
+	 */
+	salary: LinkedInJobSalary | null;
+	/**
+	 * The benefits LinkedIn lists for the job, such as Medical insurance. LinkedIn can read them
+	 * off the description. Empty when it lists none. Null on a stored posting.
+	 */
+	benefits: Array<string> | null;
+	/**
+	 * The member who posted the job, where the page offers to message them. Null when it names
+	 * nobody, and on a stored posting.
+	 */
+	hiring_person: LinkedInHiringPerson | null;
+	/**
+	 * true when you apply inside LinkedIn, false when the button opens the employer's site. Null
+	 * when the page does not say, and on a stored posting.
+	 */
+	easy_apply: boolean | null;
+	/**
+	 * The jobs under Similar jobs, about 27. Null on a closed job, whose page lists none, and on a
+	 * stored posting.
+	 */
+	similar_jobs: Array<LinkedInRelatedJob> | null;
+	/** The jobs under People also viewed, 10. Null as similar_jobs is. */
+	also_viewed: Array<LinkedInRelatedJob> | null;
+};
+
+/** The pay a job posting prints. */
+export type LinkedInJobSalary = {
+	/** The low end, such as 60000. Null when the line holds no number we can read. */
+	min: number | null;
+	/** The high end, the same as min when the posting prints one amount. Null as min is. */
+	max: number | null;
+	/** The currency's three-letter code, such as USD. Null when the line does not make it plain. */
+	currency: string | null;
+	/** What the amount is paid for, such as year. Null when the line does not say. */
+	period: ('year' | 'month' | 'week' | 'day' | 'hour') | null;
+	/** The line as the posting prints it, such as $60,000.00/yr - $80,000.00/yr. */
+	text: string;
+};
+
+export type LinkedInLanguage = {
+	/** The language, such as Spanish. */
+	name: string | null;
+	/**
+	 * How well the member says they speak it, such as Limited working proficiency. Null when
+	 * they do not say.
+	 */
+	proficiency: string | null;
+};
+
+/** A LinkedIn Learning course with the member as a teacher or guest. */
+export type LinkedInLearningCourse = {
+	/** The title. */
+	title: string | null;
+	/** The link of the course. */
+	url: string | null;
+	/** The cover picture. The link expires. */
+	cover_url: string | null;
+	/** The length as LinkedIn prints it, such as 3h 14m. */
+	duration: string | null;
+	/** How many people watched it. Null when LinkedIn shows no number. */
+	viewers: number | null;
 };
 
 /**
@@ -1372,99 +4961,674 @@ export type LinkedInJobPosting = {
  * (`LinkedInJobPosting`) also has the description, criteria and applicants.
  */
 export type LinkedInListedJobPosting = {
+	/** The numeric id of the job posting, which the job call takes. */
 	id: string;
+	/** The link of the job posting. */
 	url: string;
+	/** The job title. Null when the list shows none. */
 	title: string | null;
-	company: LinkedInJobCompany | null;
+	/** The employer. Null when the list names none. */
+	company: LinkedInJobEmployer | null;
+	/** Where the job is, as the list prints it, such as Las Vegas, NV. Null when it shows none. */
 	location: string | null;
+	/** The day it was posted, as YYYY-MM-DD. Null when the list gives none. */
 	posted_on: string | null;
+	/**
+	 * The line LinkedIn adds under the posting, such as Actively Hiring or Be an early
+	 * applicant. Null when it adds none.
+	 */
 	insight: string | null;
+	/**
+	 * Such as Full-time or Contract. A job list does not print it, so it is null unless the call
+	 * sent experience_level, job_type or industry_ids, which open each posting.
+	 */
+	employment_type: string | null;
+	/** Such as Mid-Senior level, or LinkedIn's own Not Applicable. Null as employment_type is. */
+	seniority_level: string | null;
+	/**
+	 * The employer's industries in one line, such as Software Development. Null as
+	 * employment_type is.
+	 */
+	industries: string | null;
 };
 
 /** A LinkedIn member's public profile, as a logged-out visitor sees it. */
 export type LinkedInMember = {
+	/** LinkedIn's numeric member id. */
 	id: string;
+	/** LinkedIn's own name for the member, `urn:li:member:<id>`. */
 	urn: string;
+	/** The member's name in the profile link, linkedin.com/in/<handle>. */
 	handle: string;
+	/** The link of the profile. */
 	url: string;
+	/** The member's name. Null when the read gave none. */
 	name: string | null;
+	/**
+	 * The first name as LinkedIn keeps it apart from the last, such as Lena. It can hold more than
+	 * one word. Null when the profile gives none, and on a stored profile.
+	 */
+	first_name: string | null;
+	/**
+	 * The last name in the same form, such as Tarnowell. Null when the profile gives none, and on
+	 * a stored profile.
+	 */
+	last_name: string | null;
+	/**
+	 * The line under the name, such as Product Designer at Fernhill Studio. Null when the profile
+	 * shows none, and on a stored profile, which keeps no headline.
+	 */
 	headline: string | null;
+	/**
+	 * The About text. LinkedIn cuts some short, and those end in …. Null when the profile shows
+	 * none.
+	 */
 	about: string | null;
+	/** The profile's badges, such as Creator and Top Voice. Empty when it has none. */
 	badges: Array<string>;
+	/**
+	 * The place on the profile, such as Seattle, Washington, United States. Null when it shows
+	 * none.
+	 */
 	location: string | null;
+	/**
+	 * The place's two-letter ISO 3166 country code, such as US. Null when the profile gives
+	 * none.
+	 */
 	country: string | null;
+	/** How many people follow the member. Null when the profile gives no number. */
 	followers: number | null;
+	/**
+	 * How many connections the member has. LinkedIn stops at 500, shown as 500+, so 500 means
+	 * 500 or more. Null when the profile shows no number.
+	 */
 	connections: number | null;
+	/** connections, when LinkedIn shows 500+. Empty when it is the full number or null. */
+	rounded_counts: Array<string>;
+	/**
+	 * Old name of `rounded_counts`, kept for as long as /v2 is served. It says the opposite:
+	 * true when connections is the full number, false when it is 500+ or the profile shows none.
+	 * Null on a stored profile that never showed one.
+	 */
 	connections_exact: boolean | null;
+	/** The company the profile names as the current one. Null when it names none. */
 	current_company: LinkedInMemberCompany | null;
+	/**
+	 * The one school LinkedIn names under the member's name, also on a profile whose other jobs and
+	 * schools it hides. Null when it names none, and on a stored profile.
+	 */
+	school: LinkedInMemberSchool | null;
+	/** The profile photo. The link expires. Null when the member has none. */
 	photo_url: string | null;
+	/**
+	 * The parts LinkedIn stars out on this profile. It hides experience and education together,
+	 * under one heading that does not say which of the two the member filled in. Empty when it stars
+	 * out nothing. Null on a stored profile.
+	 */
+	hidden_sections: Array<'experience' | 'education'> | null;
+	/**
+	 * The wide picture behind the photo. The link expires. Null when the member set none, and on a
+	 * stored profile.
+	 */
+	cover_url: string | null;
+	/**
+	 * The links the member added to their contact info. Empty when the profile shows none. Null on
+	 * a stored profile.
+	 */
+	websites: Array<LinkedInWebsite> | null;
+	/**
+	 * The member's jobs, in the profile's order. Null when hidden_sections names it, when the
+	 * profile shows no job and no school, which can mean the member keeps both off the public page,
+	 * and on a stored profile. Empty when the profile shows schools and no job.
+	 */
+	experience: Array<LinkedInExperience> | null;
+	/**
+	 * The member's schools, in the profile's order. Null in the same cases as experience. Empty
+	 * when the profile shows jobs and no school.
+	 */
+	education: Array<LinkedInEducation> | null;
+	/**
+	 * The languages the member speaks. Empty when the public profile shows none. Null on a stored
+	 * profile.
+	 */
+	languages: Array<LinkedInLanguage> | null;
+	/**
+	 * The skills listed. LinkedIn shows them on few profiles. Empty when the public profile shows
+	 * none. Null on a stored profile.
+	 */
+	skills: Array<string> | null;
+	/**
+	 * The services the member offers, such as Public Speaking. Empty when the public profile shows
+	 * none. Null on a stored profile.
+	 */
+	services: Array<string> | null;
+	/**
+	 * Licenses and certificates. LinkedIn shows a visitor only the first ones of a long list.
+	 * Empty when the public profile shows none. Null on a stored profile.
+	 */
+	certifications: Array<LinkedInCertification> | null;
+	/** Honors and awards. Empty when the public profile shows none. Null on a stored profile. */
+	honors: Array<LinkedInHonor> | null;
+	/** Volunteer roles. Empty when the public profile shows none. Null on a stored profile. */
+	volunteering: Array<LinkedInVolunteering> | null;
+	/**
+	 * Publications. LinkedIn shows a visitor only the first ones of a long list. Empty when the
+	 * public profile shows none. Null on a stored profile.
+	 */
+	publications: Array<LinkedInPublication> | null;
+	/** Patents. Empty when the public profile shows none. Null on a stored profile. */
+	patents: Array<LinkedInPatent> | null;
+	/** Projects. Empty when the public profile shows none. Null on a stored profile. */
+	projects: Array<LinkedInProject> | null;
+	/**
+	 * The names of courses the member took. Empty when the public profile shows none. Null on a
+	 * stored profile.
+	 */
+	courses: Array<string> | null;
+	/** Test scores. Empty when the public profile shows none. Null on a stored profile. */
+	test_scores: Array<LinkedInTestScore> | null;
+	/**
+	 * Organizations the member belongs to. Empty when the public profile shows none. Null on a
+	 * stored profile.
+	 */
+	organizations: Array<LinkedInOrganization> | null;
+	/**
+	 * Recommendations the member received. LinkedIn shows a visitor one or two of them. Empty when
+	 * the public profile shows none. Null on a stored profile.
+	 */
+	recommendations: Array<LinkedInRecommendation> | null;
+	/**
+	 * How many people recommended the member. Null when the public profile shows no number, and on
+	 * a stored profile.
+	 */
+	recommendations_received: number | null;
+	/**
+	 * The member's newest LinkedIn articles, at most about 10. Empty when the profile names none.
+	 * Null on a stored profile.
+	 */
+	articles: Array<LinkedInProfileArticle> | null;
+	/**
+	 * LinkedIn Learning courses with the member. LinkedIn shows a visitor only the first ones.
+	 * Empty when the profile shows none. Null on a stored profile.
+	 */
+	learning_courses: Array<LinkedInLearningCourse> | null;
+	/**
+	 * The members LinkedIn lists beside the profile, up to 20. Null when the page LinkedIn
+	 * sent leaves the list off, and on a stored profile.
+	 */
+	similar_profiles: Array<LinkedInSimilarProfile> | null;
+	/**
+	 * The members with the same or nearly the same name, which LinkedIn lists beside the profile
+	 * under Others named. It shows their name, place and photo there, so current_company and followers
+	 * are null. LinkedIn sends this list on few reads, and can send it on one read of a member and not
+	 * on the next, so null does not mean there are none. Null too on a stored profile.
+	 */
+	same_name: Array<LinkedInSimilarProfile> | null;
+	/**
+	 * The last comments the member wrote on LinkedIn posts, newest first. LinkedIn shows a visitor
+	 * 1 to 3. Empty when the profile shows the member's activity with no comments in it, which does
+	 * not mean the member never wrote one. Null when it shows no activity at all, and on a stored
+	 * profile.
+	 */
+	recent_comments: Array<LinkedInMemberComment> | null;
+	/**
+	 * When the member made the newest of their own posts that the profile shows, in UTC. A post
+	 * that shares another with words of their own counts. A plain repost, a like and a comment do not.
+	 * The time is read from the post's id, to the millisecond. It is when the post was made, which for
+	 * a few posts is days before they went out. LinkedIn shows a visitor up to 9 posts and reposts, so
+	 * null means none of those is the member's own, not that they never posted. Null too on a stored
+	 * profile.
+	 */
+	last_posted_at: string | null;
+};
+
+/** A comment the member wrote, as their public profile shows it. */
+export type LinkedInMemberComment = {
+	/** The text of the comment. Null when it has none, such as one with only a picture. */
+	text: string | null;
+	/**
+	 * true when the comment answers another comment, false when it is on the post itself. Null when
+	 * the profile does not say.
+	 */
+	is_reply: boolean | null;
+	/**
+	 * About when the comment was written, in UTC, worked out from posted_text. Null when the
+	 * profile shows no age.
+	 */
+	posted_at: string | null;
+	/**
+	 * true when posted_at is worked out from an age such as 2mo, which is every time LinkedIn
+	 * shows one. false when posted_at is null.
+	 */
+	posted_at_approximate: boolean;
+	/** The age as the profile prints it, such as 5h, 2d, 3w, 8mo or 1y. Null when it shows none. */
+	posted_text: string | null;
+	/** The post the comment is on. Null when the profile links none, as on most replies. */
+	post: LinkedInCommentedPost | null;
 };
 
 /** The company a member's profile names as their current one. */
 export type LinkedInMemberCompany = {
+	/** The company's name as the profile shows it. Null when the profile gives none. */
 	name: string | null;
+	/**
+	 * The company page's name in its link, linkedin.com/company/<handle>. Null when the profile
+	 * links no page.
+	 */
 	handle: string | null;
+	/**
+	 * Where the member works for it, as they wrote it. Null when the profile shows none, and on a
+	 * stored profile.
+	 */
+	location: string | null;
+};
+
+/** A company, school or showcase page a member's profile names. */
+export type LinkedInMemberPage = {
+	/** The page's name in its link. Null when the profile links no page. */
+	handle: string | null;
+	/** The name as the profile shows it. */
+	name: string | null;
+	/** The link of the page. Null when the profile links none. */
+	url: string | null;
+	/** The page's logo. The link expires. Null when the profile shows none. */
+	logo_url: string | null;
+};
+
+/**
+ * A post as a member's profile shows it: one the member posted, one they reposted, or one
+ * they reacted to, with its text, date, reactions and picture. Its own page (`LinkedInPost`)
+ * also names the video and the comments.
+ */
+export type LinkedInMemberPagePost = {
+	/** The post's numeric activity id. On a repost it is the original post's. */
+	id: string;
+	/** LinkedIn's own name for the post, `urn:li:activity:<id>`. */
+	urn: string;
+	/** The link of the post. Null when the page links none. */
+	url: string | null;
+	/** Who wrote the post, so on a repost the original author. Null when the page names nobody. */
+	author: LinkedInCompanyPagePostAuthor | null;
+	/** The text of the post. Null when it has none. */
+	text: string | null;
+	/**
+	 * When it was posted, in UTC. On a repost it is when the original was posted. Null on an
+	 * older saved read that gave no time.
+	 */
+	posted_at: string | null;
+	/**
+	 * When it was reposted, in UTC. Null on a post by the one whose list it is, and on a repost
+	 * the page gives no separate time for, as every repost on a member's profile.
+	 */
+	reposted_at: string | null;
+	/**
+	 * What the post shows: image, video, article (a link with its preview card), or text for
+	 * any other post.
+	 */
+	format: 'text' | 'image' | 'video' | 'article';
+	/**
+	 * How many reactions of every kind it has, likes included. On a repost it is the original
+	 * post's. Null when the page shows no number.
+	 */
+	reactions: number | null;
+	/**
+	 * How many comments it has. On a repost it is the original post's. Null when the page shows
+	 * no number of reactions or comments.
+	 */
+	comments: number | null;
+	/**
+	 * Which of reactions and comments LinkedIn sent rounded, such as 11K. Empty when each is
+	 * the full number.
+	 */
+	rounded_counts: Array<'reactions' | 'comments'>;
+	/** The hashtags in text, without the #. Empty when it has none. */
+	hashtags: Array<string>;
+	/** The first picture of an image post. The link expires. Null on any other post. */
+	image_url: string | null;
+	/**
+	 * The link the post shares, with its preview card. Null when it shares none, and on an older
+	 * saved read.
+	 */
+	article: LinkedInPostArticle | null;
+	/**
+	 * The document the post shows a page at a time, such as a slide deck. Null when it shows none,
+	 * when only the post it reposts shows one, and on an older saved read.
+	 */
+	document: LinkedInPostDocument | null;
+	/**
+	 * post when the member posted it, repost when they reposted someone's post, liked when they
+	 * reacted to it with a like or any other reaction.
+	 */
+	shown_as: 'post' | 'repost' | 'liked';
+};
+
+/** The school a member's profile names under their name. */
+export type LinkedInMemberSchool = {
+	/** The school's name as the profile shows it. */
+	name: string;
+	/**
+	 * The school page's name in its link, linkedin.com/school/<handle>. Null when the profile
+	 * links no page.
+	 */
+	handle: string | null;
+	/** When the member started there, YYYY or YYYY-MM. Null when the profile gives no start. */
+	started_on: string | null;
+	/**
+	 * When they finished or should finish, in the same form. Null when the profile gives no
+	 * end.
+	 */
+	ended_on: string | null;
+	/** What the member wrote about it. Null when they wrote nothing. */
+	description: string | null;
 };
 
 /** How many jobs a company has open worldwide. */
 export type LinkedInOpenJobs = {
+	/** LinkedIn's numeric company id. */
 	company_id: string;
+	/**
+	 * How many jobs the company has open in all countries. LinkedIn stops at a number such as
+	 * 1,000+, and count is then that number. 0 when it lists none.
+	 */
 	count: number;
+	/** count, when LinkedIn shows a number such as 1,000+. Empty when it is the full number. */
+	rounded_counts: Array<string>;
+	/**
+	 * Old name of `rounded_counts`, kept for as long as /v2 is served. true when there are at
+	 * least count jobs, as in 1,000+.
+	 */
 	count_at_least: boolean;
+};
+
+/** An organization a member belongs to, such as a professional body. */
+export type LinkedInOrganization = {
+	/** The name of the organization. */
+	name: string | null;
+	/** The member's position in it. Null when the profile does not say. */
+	position: string | null;
+	/**
+	 * When it started, as precise as LinkedIn shows it, YYYY-MM or YYYY. Null when it shows no
+	 * date.
+	 */
+	started_on: string | null;
+	/** When it ended, in the same form. Null when LinkedIn shows no end. */
+	ended_on: string | null;
+	/** Whether the member still belongs to it. Null when LinkedIn shows no dates. */
+	is_current: boolean | null;
+	/** What the member wrote about it. Null when they wrote nothing. */
+	description: string | null;
+};
+
+export type LinkedInPageKind = 'company' | 'school' | 'showcase';
+
+/** A patent of a member. */
+export type LinkedInPatent = {
+	/** The title. */
+	title: string | null;
+	/**
+	 * The patent or application number with its office as the profile shows it, such as US
+	 * 8,693,344. Null when it shows none.
+	 */
+	number: string | null;
+	/**
+	 * When a pending patent was filed, as YYYY-MM-DD. Null when LinkedIn shows an issue date or
+	 * no date.
+	 */
+	filed_on: string | null;
+	/**
+	 * When the patent was issued, as YYYY-MM-DD. Null when LinkedIn shows a filing date or no
+	 * date.
+	 */
+	issued_on: string | null;
+	/** The link of the patent. Null when the member gave none. */
+	url: string | null;
+	/** What the member wrote about it. Null when they wrote nothing. */
+	description: string | null;
+	/** The other inventors the profile names. Empty when it names none. */
+	other_inventors: Array<LinkedInProfilePerson>;
 };
 
 export type LinkedInPersonMatch = 'company_page' | 'search_says_current' | 'search_mentions';
 
 /** One post from its own page. */
 export type LinkedInPost = {
+	/** The post's numeric activity id. */
 	id: string;
+	/** LinkedIn's own name for the post, `urn:li:activity:<id>`. */
 	urn: string;
+	/** The link of the post. */
 	url: string | null;
+	/** The text of the post. Null when it has none, such as a repost with no words of its own. */
 	text: string | null;
+	/** When it was posted, in UTC. Null when the page gives no time. */
 	posted_at: string | null;
+	/** Whether LinkedIn marks the post Edited. Null on an older saved read. */
 	edited: boolean | null;
+	/**
+	 * What the post shows: video, image, or text for any other post, such as one that shares a
+	 * link.
+	 */
 	format: 'text' | 'image' | 'video';
+	/**
+	 * How many reactions of every kind it has, likes included. Null when the page gives no
+	 * number.
+	 */
 	reactions: number | null;
+	/** How many comments it has. Null when the page gives no number. */
 	comments: number | null;
+	/**
+	 * Which of reactions and comments LinkedIn sent rounded, such as 11K. Empty when each is
+	 * the full number.
+	 */
+	rounded_counts: Array<'reactions' | 'comments'>;
+	/** The hashtags in text, without the #. Empty when it has none. */
 	hashtags: Array<string>;
+	/**
+	 * The post's pictures, in order, with those of a post it reposts. The links expire. Empty
+	 * when it has none.
+	 */
 	images: Array<string>;
+	/**
+	 * The pictures in images, in the same order, each with what it shows in words. Empty when the
+	 * post has none. Null on an older saved read.
+	 */
+	image_details: Array<LinkedInPostImage> | null;
+	/** The video of the post. Null when it has none. */
 	video: LinkedInPostVideo | null;
+	/**
+	 * The link the post shares, with its preview. Null when it shares none, and on an older saved
+	 * read.
+	 */
+	article: LinkedInPostArticle | null;
+	/**
+	 * The document the post shows a page at a time, such as a slide deck. Null when it shows none,
+	 * and on an older saved read. That of a post it reposts is in reposted_post.
+	 */
+	document: LinkedInPostDocument | null;
+	/**
+	 * The post this one reposts. Null when it reposts none, and on an older
+	 * saved read.
+	 */
+	reposted_post: LinkedInRepostedPost | null;
+	/**
+	 * The people and pages the text links by name, each once. Empty when it links none. Null on
+	 * an older saved read.
+	 */
+	mentions: Array<LinkedInPostMention> | null;
+	/** Who posted it. Read kind to tell a member from a company. Null when the page names nobody. */
 	author: (LinkedInPostMemberAuthor | LinkedInPostCompanyAuthor) | null;
+	/**
+	 * The first comments under the post, at most about 10 for a visitor who is not logged in.
+	 * Empty when the page shows none.
+	 */
 	first_comments: Array<LinkedInComment>;
+	/**
+	 * Other posts by the same author that the page lists after this one, up to about 18, in the
+	 * page's order, which is not by date. Empty when it lists none. Null on an older saved read.
+	 */
+	related: Array<LinkedInMemberPagePost> | null;
+};
+
+/** The link a post shares, as its preview card shows it. */
+export type LinkedInPostArticle = {
+	/** The title of the page it opens. Null when the card shows none. */
+	title: string | null;
+	/** The site or writer under the title, such as example.com. Null when the card shows none. */
+	source: string | null;
+	/** The link. Null when the card opens none. */
+	url: string | null;
+	/** The card's picture. The link expires. Null when it has none. */
+	image_url: string | null;
 };
 
 /** A company that posted, as the post's page names it. */
 export type LinkedInPostCompanyAuthor = {
+	/** company, a company page. */
 	kind: string;
+	/** LinkedIn's numeric company id. Null when the page does not give it. */
 	id: string | null;
+	/**
+	 * The company page's name in its link, linkedin.com/company/<handle>. Null when the page
+	 * links none.
+	 */
 	handle: string | null;
+	/** The link of the company page. Null when handle is. */
 	url: string | null;
+	/** The company's name. Null when the page gives none. */
 	name: string | null;
+	/** How many members follow the company. Null when the page shows no number. */
 	followers: number | null;
+	/** followers, when LinkedIn sent it rounded, such as 28M. Empty when it is the full number. */
+	rounded_counts: Array<string>;
+	/** The company's logo. The link expires. Null when the page shows none. */
 	logo_url: string | null;
 };
 
+/** The document a post shows a page at a time, such as a slide deck or a PDF. */
+export type LinkedInPostDocument = {
+	/** The title its author gave it. Null when it has none. */
+	title: string | null;
+	/** How many pages it has. Null when the page does not say. */
+	page_count: number | null;
+	/**
+	 * The pictures of its first pages, up to 3, in order. The links expire. Empty when the page
+	 * shows none.
+	 */
+	cover_image_urls: Array<string>;
+	/**
+	 * LinkedIn's JSON file about the document, which opens without a login and links the whole PDF,
+	 * the picture of every page and the text of every page. The link expires. Null when the page gives
+	 * none.
+	 */
+	manifest_url: string | null;
+};
+
 export type LinkedInPostFormatShare = {
+	/** text, image, video or article, as each post in posts answers it. */
 	format: string;
+	/** How many of the posts read have this format. */
 	count: number;
+	/** count divided by posts_read, from 0 to 1. */
 	share: number;
+};
+
+/** One picture of a post. */
+export type LinkedInPostImage = {
+	/** The picture. The link expires. */
+	url: string;
+	/**
+	 * What the picture shows, as the author or LinkedIn describes it for people who cannot see it,
+	 * such as graphical user interface, text. Null when LinkedIn gives no description.
+	 */
+	alt_text: string | null;
 };
 
 /** A member who posted, as the post's page names them. */
 export type LinkedInPostMemberAuthor = {
+	/** member, a person. */
 	kind: string;
+	/** LinkedIn's numeric member id. Null when the page does not give it. */
 	id: string | null;
+	/**
+	 * The member's name in the profile link, linkedin.com/in/<handle>. Null when the page links
+	 * none.
+	 */
 	handle: string | null;
+	/** The link of the profile. Null when handle is. */
 	url: string | null;
+	/** The member's name. Null when the page gives none. */
 	name: string | null;
+	/**
+	 * The line under the name, such as Product Designer at Fernhill Studio. Null when the page
+	 * shows none.
+	 */
 	headline: string | null;
+	/**
+	 * How many people follow the member. Null when the page gives no number, and on an older saved
+	 * read.
+	 */
+	followers: number | null;
+	/** The profile photo. The link expires. Null when the member shows none. */
 	photo_url: string | null;
 };
 
+/** A person or page a post's text links by name. */
+export type LinkedInPostMention = {
+	/**
+	 * member for a person, company for a company page, showcase for a showcase page, school for a
+	 * school's page.
+	 */
+	kind: _MentionKind;
+	/** The name in the profile or page link. */
+	handle: string;
+	/** The link of the profile or page. */
+	url: string;
+	/** The name as the text writes it. Null when the link holds no words. */
+	name: string | null;
+};
+
 export type LinkedInPostVideo = {
+	/** The title its author gave the video. Null when it has none, and on an older saved read. */
+	title: string | null;
+	/** The video's cover picture. The link expires. Null when the page gives none. */
 	poster_url: string | null;
+	/**
+	 * The video file, in the best quality the page offers. The link expires. Null when the page
+	 * gives none.
+	 */
 	url: string | null;
+	/** Every file the page offers, the best quality first. Null on an older saved read. */
+	files: Array<LinkedInPostVideoFile> | null;
+	/**
+	 * The caption file, whose words the post transcript call answers. The link expires. Null when
+	 * the video has no captions, and on an older saved read.
+	 */
+	captions_url: string | null;
+	/** How long the video runs. Null when the page gives none, and on an older saved read. */
+	duration_seconds: number | null;
+	/**
+	 * The width of the video in pixels, such as 1280. Null when the page gives none, and
+	 * on an older saved read.
+	 */
+	width: number | null;
+	/**
+	 * The height of the video in pixels, such as 720. Null when the page gives none, and
+	 * on an older saved read.
+	 */
+	height: number | null;
+	/**
+	 * The width divided by the height, such as 0.5625 for a tall 9:16 video. Null when the page
+	 * gives none.
+	 */
 	aspect_ratio: number | null;
+};
+
+/** One file of a post's video. Each holds the whole video in another quality. */
+export type LinkedInPostVideoFile = {
+	/** The file. The link expires. */
+	url: string;
+	/** Its bits a second, higher for a better picture. Null when the page gives none. */
+	bitrate: number | null;
 };
 
 /**
@@ -1472,62 +5636,577 @@ export type LinkedInPostVideo = {
  * page's newest updates, about 10, and no further page, so the figures cover those.
  */
 export type LinkedInPostingStats = {
+	/**
+	 * The company's own posts' average of reactions plus comments divided by followers, so 0.01
+	 * is 1%. Null when followers is null, or when any own post shows no reactions or comments
+	 * number.
+	 */
 	engagement_rate_mean: number | null;
+	/**
+	 * How many posts and reposts reach the page per week, between the oldest and the newest one
+	 * read. Null with fewer than two.
+	 */
 	posts_per_week: number | null;
+	/**
+	 * The company's own post with the most reactions plus comments. Null when
+	 * engagement_rate_mean is.
+	 */
 	top_post: LinkedInTopPost | null;
+	/** How many of the posts and reposts have each format. Empty when the page shows no posts. */
 	formats: Array<LinkedInPostFormatShare>;
+	/** How many posts and reposts the page showed, which these figures cover. */
 	posts_read: number;
+	/**
+	 * How many of posts_read the company posted itself. Null on an older saved read, which
+	 * holds only the company's own posts.
+	 */
 	own_posts: number | null;
+	/** How many of posts_read are reposts. Null on an older saved read. */
 	reposts: number | null;
+	/** When the oldest one reached the page, in UTC. Null when the page shows no posts. */
 	oldest_posted_at: string | null;
+	/** When the newest one reached the page, in UTC. Null when the page shows no posts. */
 	newest_posted_at: string | null;
+	/**
+	 * complete when engagement_rate_mean, posts_per_week, top_post and formats all have a
+	 * value, partial when some do, no_data when none does.
+	 */
 	status: 'complete' | 'partial' | 'no_data';
+};
+
+/** An article the member published on LinkedIn, as their profile lists it. */
+export type LinkedInProfileArticle = {
+	/** The title. */
+	title: string | null;
+	/** The link of the article. */
+	url: string;
+	/** The cover picture. Null when the article has none. */
+	cover_url: string | null;
+	/** When it was published, in UTC. Null when LinkedIn gives no time. */
+	published_at: string | null;
+	/** How many reactions of every kind it has. Null when the profile shows no number. */
+	reactions: number | null;
+	/**
+	 * How many comments it has. Null when the profile shows no number, as on an article with
+	 * none.
+	 */
+	comments: number | null;
+};
+
+/** Another member a profile names, such as who wrote a recommendation. */
+export type LinkedInProfilePerson = {
+	/** The member's name in the profile link. Null when the profile links none. */
+	handle: string | null;
+	/** The member's name. Null when the profile gives none. */
+	name: string | null;
+	/** The link of the member's profile. Null when handle is. */
+	url: string | null;
+	/** The member's photo. The link expires. Null when they have none. */
+	photo_url: string | null;
+};
+
+/** A project of a member. */
+export type LinkedInProject = {
+	/** The name of the project. */
+	title: string | null;
+	/**
+	 * When it started, as precise as LinkedIn shows it, YYYY-MM or YYYY. Null when it shows no
+	 * date.
+	 */
+	started_on: string | null;
+	/** When it ended, in the same form. Null when LinkedIn shows no end. */
+	ended_on: string | null;
+	/** Whether the member still works on it. Null when LinkedIn shows one date or none. */
+	is_current: boolean | null;
+	/** The link of the project. Null when the member gave none. */
+	url: string | null;
+	/** What the member wrote about it. Null when they wrote nothing. */
+	description: string | null;
+	/** The other people the profile names on the project. Empty when it names none. */
+	other_creators: Array<LinkedInProfilePerson>;
+};
+
+/** A publication of a member. */
+export type LinkedInPublication = {
+	/** The title. */
+	title: string | null;
+	/** Who published it. Null when the profile does not say. */
+	publisher: string | null;
+	/**
+	 * When it came out, as precise as LinkedIn shows it, YYYY-MM-DD, YYYY-MM or YYYY. Null when
+	 * it shows no date.
+	 */
+	published_on: string | null;
+	/** The link of the publication. Null when the member gave none. */
+	url: string | null;
+	/** What the member wrote about it. Null when they wrote nothing. */
+	description: string | null;
+	/** The other authors the profile names. Empty when it names none. */
+	other_authors: Array<LinkedInProfilePerson>;
+};
+
+/** A recommendation another member wrote. */
+export type LinkedInRecommendation = {
+	/** The text of the recommendation. */
+	text: string | null;
+	/** Who wrote it. */
+	recommender: LinkedInProfilePerson;
+};
+
+/** A job LinkedIn lists beside another. */
+export type LinkedInRelatedJob = {
+	/** The numeric id of the job posting, which the job call takes. */
+	id: string;
+	/** The link of the job posting. */
+	url: string;
+	/** The job title. Null when the card shows none. */
+	title: string | null;
+	/**
+	 * The employer. Its id is null, because the card does not give it. Null when the card names
+	 * none.
+	 */
+	company: LinkedInJobEmployer | null;
+	/** Where the job is, as the card prints it. Null when it shows none. */
+	location: string | null;
+	/** The day it was posted, as YYYY-MM-DD. Null when the card gives none. */
+	posted_on: string | null;
+};
+
+export type LinkedInRepostedAuthor = {
+	/**
+	 * member for a person, company for a company page, showcase for a showcase page, school for a
+	 * school's page. Null when the page gives only a name.
+	 */
+	kind: _MentionKind | null;
+	/** The name in the profile or page link. Null when the page links none. */
+	handle: string | null;
+	/** The link of the profile or page. Null when handle is. */
+	url: string | null;
+	/** The author's name. Null when the page gives none. */
+	name: string | null;
+	/**
+	 * How many followers the author has. Null when the page gives no number, and on an older saved
+	 * read.
+	 */
+	followers: number | null;
+	/** The profile photo or company logo. The link expires. Null when the page shows none. */
+	photo_url: string | null;
+};
+
+/**
+ * The post a post reposts, as the card inside it shows it. Read it by its id for its counts
+ * and comments.
+ */
+export type LinkedInRepostedPost = {
+	/** The post's numeric activity id. */
+	id: string;
+	/** The link of the post. */
+	url: string;
+	/** Who posted it. Null when the page names nobody. */
+	author: LinkedInRepostedAuthor | null;
+	/** The text of the post. Null when it has none. */
+	text: string | null;
+	/**
+	 * What the post shows: image, video, article (a link with its preview card), or text for
+	 * any other post.
+	 */
+	format: 'text' | 'image' | 'video' | 'article';
+	/** The post's pictures. The links expire. Empty when it has none. */
+	images: Array<string>;
+	/** The link it shares. Null when it shares none. */
+	article: LinkedInPostArticle | null;
+	/**
+	 * The document it shows a page at a time, such as a slide deck. Null when it shows none, and on
+	 * an older saved read.
+	 */
+	document: LinkedInPostDocument | null;
+};
+
+/** A page LinkedIn shows beside a company page under Similar pages. */
+export type LinkedInSimilarPage = {
+	/** The page's name in its link. */
+	handle: string;
+	/** company for a company page, school for a school's, showcase for a showcase page. */
+	kind: LinkedInPageKind;
+	/** The link of the page. */
+	url: string;
+	/** The page's name. Null when the card shows none. */
+	name: string | null;
+	/** The industry the card shows. Null when it shows none. */
+	industry: string | null;
+	/** The city and region the card shows. Null when it shows none. */
+	location: string | null;
+	/** The page's logo. The link expires. Null when the card shows none. */
+	logo_url: string | null;
+};
+
+/** A member LinkedIn lists beside a profile, under Other similar profiles or Others named. */
+export type LinkedInSimilarProfile = {
+	/** The member's name in the profile link, linkedin.com/in/<handle>. */
+	handle: string;
+	/** The member's name. */
+	name: string | null;
+	/** The link of the profile. */
+	url: string;
+	/** The name of the member's current company or school. Null when the card shows none. */
+	current_company: string | null;
+	/** The place on the card, such as Seattle, WA. Null when it shows none. */
+	location: string | null;
+	/** How many people follow the member. Null when the card shows no number. */
+	followers: number | null;
+	/** followers, when LinkedIn shows it rounded, such as 19K. Empty when it is the full number. */
+	rounded_counts: Array<string>;
+	/** The profile photo. The link expires. Null when the member has none. */
+	photo_url: string | null;
+};
+
+export type LinkedInTestScore = {
+	/** The test, such as GMAT. */
+	name: string | null;
+	/** The score as the member wrote it. Null when the profile shows none. */
+	score: string | null;
 };
 
 /** The post with the most reactions and comments among the ones read. */
 export type LinkedInTopPost = {
+	/** The post's numeric activity id. */
 	id: string;
+	/** The link of the post. Null when the page links none. */
 	url: string | null;
+	/** Its reactions plus its comments. */
 	engagement: number;
+};
+
+/** A volunteer role of a member. */
+export type LinkedInVolunteering = {
+	/** The role. */
+	role: string | null;
+	/** The organization. Null when the profile does not say. */
+	organization: string | null;
+	/** The LinkedIn page of the organization. Null when the profile links none. */
+	organization_url: string | null;
+	/** The cause, such as Education. Null when the profile shows none. */
+	cause: string | null;
+	/**
+	 * When it started, as precise as LinkedIn shows it, YYYY-MM or YYYY. Null when it shows no
+	 * date.
+	 */
+	started_on: string | null;
+	/**
+	 * When it ended, in the same form. Null for a current role, and when LinkedIn shows no
+	 * date.
+	 */
+	ended_on: string | null;
+	/** Whether the member still does it. Null when LinkedIn shows no dates. */
+	is_current: boolean | null;
+	/** How long it lasted as LinkedIn prints it, such as 3 years. Null when it shows none. */
+	duration: string | null;
+	/** What the member wrote about it. Null when they wrote nothing. */
+	description: string | null;
+};
+
+export type LinkedInWebsite = {
+	/** What the member calls the link, such as Company Website or Blog. */
+	label: string | null;
+	/** The link. */
+	url: string;
 };
 
 /** One ad from the Meta Ad Library. */
 export type MetaAd = {
+	/** The ad's id in the Ad Library, shown there as Library ID. */
 	ad_archive_id: string;
+	/** The ad's page in the Ad Library. */
 	url: string;
+	/** The Page that runs the ad. */
 	advertiser: MetaAdPage;
+	/**
+	 * The Page the ad appears from when that is not the advertiser's, such as a creator's Page in a
+	 * paid partnership. Null when the ad appears from the advertiser's own Page.
+	 */
 	posted_as: MetaAdPage | null;
+	/**
+	 * The brand a paid partnership ad names under "Paid partnership with". Null when the ad is no
+	 * paid partnership, and on a stored ad.
+	 */
 	partner: MetaAdPage | null;
+	/**
+	 * Whether the ad names a brand under "Paid partnership with", which `partner` holds. Null on a
+	 * stored ad.
+	 */
+	is_partnership_ad: boolean | null;
+	/** Whether the ad was running when it was read, which `last_seen_at` dates on a stored ad. */
 	is_active: boolean | null;
+	/**
+	 * When we last saw the ad in the Ad Library, on a stored ad. Null on a live read, which sees
+	 * the ad as it answers.
+	 */
+	last_seen_at: string | null;
+	/**
+	 * The day the ad started running, as midnight Pacific time written in UTC. Null when Meta gives
+	 * no start.
+	 */
 	started_at: string | null;
+	/** The last day the ad ran, as midnight Pacific time written in UTC. Null while it runs. */
 	ended_at: string | null;
+	/**
+	 * Whole days the ad ran, 0 for less than one. A running ad counts up to the read. Null when its
+	 * start or end is not known.
+	 */
 	days_active: number | null;
+	/**
+	 * How long the ad ran, in seconds, when it ran for less than a day. Null on an ad that ran
+	 * longer, and on a stored ad.
+	 */
+	active_seconds: number | null;
+	/**
+	 * Meta's code for the ad's format: `IMAGE`, `VIDEO`, `CAROUSEL`, `MULTI_IMAGES`,
+	 * `MULTI_MEDIAS`, `DCO` and `DPA` for ads Meta builds per viewer from cards, and others. Null when
+	 * Meta gives none.
+	 */
 	display_format: string | null;
+	/**
+	 * The ad's main text. An ad Meta fills per viewer, such as a DCO or DPA ad, answers its first
+	 * card's text. Null when the ad has none.
+	 */
 	body: string | null;
+	/**
+	 * The placeholder Meta sends in place of the text of an ad it fills per viewer, such as
+	 * `{{product.brand}}`. Null on any other ad.
+	 */
 	body_template: string | null;
+	/**
+	 * The headline. A headline Meta fills per viewer answers the first card's. Null when the ad has
+	 * none.
+	 */
 	title: string | null;
+	/**
+	 * The page the ad opens, as the advertiser entered it, tracking codes such as
+	 * `{{campaign.id}}` included. Null when the ad opens none.
+	 */
 	link_url: string | null;
+	/** The site of `link_url` without `www.`, such as `nike.com`. Null when `link_url` is. */
 	link_domain: string | null;
+	/**
+	 * The link as the ad shows it under the creative, such as `nike.com`. Null when the ad shows
+	 * none.
+	 */
 	link_caption: string | null;
+	/**
+	 * The small line under the headline. An ad Meta fills per viewer answers its first card's. Null
+	 * when the ad has none.
+	 */
 	link_description: string | null;
+	/**
+	 * The placeholder Meta sends in place of `link_description` on an ad it fills per viewer, such
+	 * as `{{product.description}}`. Null on any other ad.
+	 */
 	link_description_template: string | null;
+	/** The words on the ad's button, such as `Shop now`. Null when it has no button words. */
 	call_to_action: string | null;
+	/** Meta's code for the button, such as `SHOP_NOW`. Null when Meta gives none. */
 	call_to_action_type: string | null;
+	/**
+	 * Where the ad ran: `facebook`, `instagram`, `audience_network`, `messenger`, `threads` or
+	 * `whatsapp`.
+	 */
 	platforms: Array<string>;
+	/**
+	 * Meta's special ad categories: `POLITICAL` for social issues, elections or politics, `CREDIT`,
+	 * `EMPLOYMENT` or `HOUSING`. An ordinary ad answers `UNKNOWN`.
+	 */
 	categories: Array<string>;
 	/** The countries the ad targeted or reached, as ISO codes such as DE, as the Ad Library lists them for an ad delivered in the EU. Null when Meta listed none. */
 	countries: Array<string> | null;
+	/**
+	 * The id of the group of ads that share this creative and text. Null when Meta puts the ad in
+	 * no group.
+	 */
 	collation_id: string | null;
+	/**
+	 * How many ads the group holds, this one included. Meta gives it on the first ad of a group, so
+	 * it is null on the others and on an ad in no group.
+	 */
 	collation_count: number | null;
+	/**
+	 * The name after "Paid for by" on a political or issue ad. Null on any other ad, and on a
+	 * stored ad.
+	 */
 	paid_for_by: string | null;
+	/**
+	 * The name a political or issue ad shows as its sponsor, whatever words stand before it, such
+	 * as "Paid for by" or "Published by". Null on any other ad, and on a stored ad.
+	 */
+	byline: string | null;
+	/**
+	 * Meta's code for the words before `byline`, such as `PAID_FOR_BY`, `PUBLISHED_BY` or
+	 * `PROPAGANDA_ELEITORAL_BR`. Null where `byline` is.
+	 */
+	disclaimer_label: string | null;
+	/**
+	 * The country Meta names with `byline`, as a two-letter code such as `BR`. Null where `byline`
+	 * is.
+	 */
+	disclaimer_country: string | null;
+	/**
+	 * The contact facts behind the name of a political or issue ad. Null on any other ad, and on a
+	 * stored ad.
+	 */
 	disclaimer: MetaAdDisclaimer | null;
+	/**
+	 * The amount spent, as the range Meta shows, such as `$5K-$6K` or `<$100`. Meta shows it only
+	 * on political and issue ads, so it is null on any other ad, and on a stored ad.
+	 */
 	spend: string | null;
+	/**
+	 * The low end of `spend`, in `currency`, such as 5000. Null when the range has no low end, such
+	 * as `<$100`, and where `spend` is null.
+	 */
+	spend_min: number | null;
+	/**
+	 * The high end of `spend`, in `currency`, such as 6000. Null when the range has no high end,
+	 * such as `>$1M`, and where `spend` is null.
+	 */
+	spend_max: number | null;
+	/** The currency of `spend`, such as `USD`. Null on an ad Meta shows no spend for. */
 	currency: string | null;
+	/**
+	 * How many times the ad was on a screen, as the range Meta shows, such as `100-999` or `>1M`.
+	 * Null when Meta shows none, and on a stored ad.
+	 */
 	impressions: string | null;
+	/**
+	 * The low end of `impressions`. Null when the range has no low end, such as `<100`, and where
+	 * `impressions` is null.
+	 */
+	impressions_min: number | null;
+	/**
+	 * The high end of `impressions`. Null when the range has no high end, such as `>1M`, and where
+	 * `impressions` is null.
+	 */
+	impressions_max: number | null;
+	/**
+	 * The estimated audience size, as the range Meta shows, such as `100K-500K` or `>1M`. Meta
+	 * shows it only on political and issue ads, so it is null on any other ad, and on a stored ad.
+	 */
 	reach: string | null;
+	/** The low end of `reach`. Null when the range has no low end, and where `reach` is null. */
+	reach_min: number | null;
+	/**
+	 * The high end of `reach`. Null when the range has no high end, such as `>1M`, and where
+	 * `reach` is null.
+	 */
+	reach_max: number | null;
+	/**
+	 * Meta's code for whether the ad may be shown: `ELIGIBLE`, or why not, such as `TAKEN_DOWN` or
+	 * `AD_ACCOUNT_DISABLED`. Null on a stored ad.
+	 */
 	gated_type: string | null;
+	/** Whether Meta labels the ad's media as digitally created or altered. Null on a stored ad. */
 	digitally_created: boolean | null;
+	/** Whether Meta marks the ad as holding sensitive content. Null on a stored ad. */
+	is_sensitive: boolean | null;
+	/**
+	 * Whether the Ad Library shows EU transparency facts for the ad, such as who paid for it and
+	 * whom it reached in the EU. Null on a stored ad.
+	 */
+	is_eu_transparency_eligible: boolean | null;
+	/**
+	 * Whether the Ad Library shows how many people the ad reached in the EU, the UK or Brazil. Null
+	 * when Meta does not say, and on a stored ad.
+	 */
+	has_reach_data: boolean | null;
+	/**
+	 * Meta's code for whether it hides the ad's facts: `NONE` when it hides nothing. Null on a
+	 * stored ad.
+	 */
+	hide_data_status: string | null;
+	/**
+	 * Meta's label on an ad of a state-controlled media outlet. Null when the ad has none, and on a
+	 * stored ad.
+	 */
+	state_media_label: string | null;
+	/**
+	 * Whether Meta limits who sees the ad under a country's advertising law, such as Taiwan's
+	 * anti-scam law. Null when Meta does not say, and on a stored ad.
+	 */
+	limited_delivery: boolean | null;
+	/**
+	 * Whether Meta counts the ad as one for financial services. Null when Meta does not say, and on
+	 * a stored ad.
+	 */
+	is_financial_services: boolean | null;
+	/**
+	 * The Brazilian tax number (CNPJ or CPF) of who paid for the ad, digits alone. Null when the ad
+	 * shows none, and on a stored ad.
+	 */
+	brazil_tax_id: string | null;
+	/** Whether the ad reshares another post. Null when Meta does not say, and on a stored ad. */
+	is_reshared: boolean | null;
+	/** The post the ad reshares. Null when it reshares none, and on a stored ad. */
+	reshared_from: MetaAdResharedPost | null;
+	/** The event the ad promotes. Null when it promotes none, and on a stored ad. */
+	event: MetaAdEvent | null;
+	/**
+	 * The images behind the ad, such as in the form or the full-screen page it opens. Empty when it
+	 * has none, and null on a stored ad.
+	 */
+	extra_images: Array<MetaAdCreative> | null;
+	/**
+	 * The videos behind the ad, such as in the full-screen page it opens. Empty when it has none,
+	 * and null on a stored ad.
+	 */
+	extra_videos: Array<MetaAdCreative> | null;
+	/**
+	 * The texts behind the ad, such as the questions, answers and buttons of the form it opens.
+	 * Empty when it has none, and null on a stored ad.
+	 */
+	extra_texts: Array<string> | null;
+	/**
+	 * The links behind the ad, such as the form's privacy policy. Empty when it has none, and null
+	 * on a stored ad.
+	 */
+	extra_links: Array<string> | null;
+	/** The images, videos and cards the ad shows, in its order. */
 	creatives: Array<MetaAdCreative>;
+};
+
+/** How many accounts of one age range an ad reached in one country, by gender. */
+export type MetaAdAgeReach = {
+	/** The age range, such as `25-34` or `65+`, or `Unknown`. */
+	age_range: string | null;
+	/** Accounts of men. Null when Meta lists none. */
+	male: number | null;
+	/** Accounts of women. Null when Meta lists none. */
+	female: number | null;
+	/** Accounts whose gender Meta does not know. Null when Meta lists none. */
+	unknown: number | null;
+};
+
+/**
+ * The share of the people shown a political or issue ad who are of one age range, by
+ * gender.
+ */
+export type MetaAdAudienceShare = {
+	/** The age range, such as `25-34` or `65+`, or `Unknown`. */
+	age_range: string | null;
+	/** The share who are men of this age, such as 0.15 for 15%. Null when Meta lists none. */
+	male: number | null;
+	/** The share who are women of this age, such as 0.15 for 15%. Null when Meta lists none. */
+	female: number | null;
+	/**
+	 * The share of this age whose gender Meta does not know, such as 0.01 for 1%. Null when Meta
+	 * lists none.
+	 */
+	unknown: number | null;
+};
+
+/** How many accounts an ad reached in one country, by age range and gender. */
+export type MetaAdCountryReach = {
+	/** The country, as an ISO code such as `DE`. */
+	country: string | null;
+	/** The accounts reached, one entry an age range. */
+	breakdown: Array<MetaAdAgeReach>;
 };
 
 /**
@@ -1535,26 +6214,154 @@ export type MetaAd = {
  * headline, text, link and button; a plain image or video carries none of them.
  */
 export type MetaAdCreative = {
+	/** Whether it is an image or a video. A card with a video counts as a video. */
 	kind: 'image' | 'video';
+	/** A facebook CDN link works until the hexadecimal Unix time in its `oe`, a few days after the read. An api.virev.ai link works until the Unix time in its `e`, but answers 410 `media_gone` when Meta no longer shows the ad and we hold no copy of the file. Null when the ad has no such file, or when we already know the link would answer 410. */
 	image_url: string | null;
+	/** A facebook CDN link works until the hexadecimal Unix time in its `oe`, a few days after the read. An api.virev.ai link works until the Unix time in its `e`, but answers 410 `media_gone` when Meta no longer shows the ad and we hold no copy of the file. Null when the ad has no such file, or when we already know the link would answer 410. */
 	video_url: string | null;
+	/** The video's poster frame. A facebook CDN link works until the hexadecimal Unix time in its `oe`, a few days after the read. An api.virev.ai link works until the Unix time in its `e`, but answers 410 `media_gone` when Meta no longer shows the ad and we hold no copy of the file. Null when the ad has no such file, or when we already know the link would answer 410. */
 	preview_image_url: string | null;
+	/**
+	 * The image in the smaller size the Ad Library page shows, on Meta's CDN. The link works for a
+	 * few days after the read. Null on a video with no image, and on a stored ad.
+	 */
+	resized_image_url: string | null;
+	/**
+	 * The video in high quality, on Meta's CDN. The link works for a few days after the read. Null
+	 * on an image, on a video Meta gives in standard quality alone, and on a stored ad.
+	 */
+	video_hd_url: string | null;
+	/**
+	 * The video in standard quality, on Meta's CDN. The link works for a few days after the read.
+	 * Null on an image, on a video Meta gives in high quality alone, and on a stored ad.
+	 */
+	video_sd_url: string | null;
+	/**
+	 * The video's length in whole seconds. Null on an image, on a video whose link does not say it,
+	 * and on a stored ad.
+	 */
+	duration_seconds: number | null;
+	/**
+	 * The card's own headline. Null on a card without one, on a plain image or video, and on a
+	 * stored ad.
+	 */
 	title: string | null;
+	/**
+	 * The card's own text. Null on a card without one, on a plain image or video, and on a stored
+	 * ad.
+	 */
 	body: string | null;
+	/**
+	 * The page the card opens. Null on a card without one, on a plain image or video, and on a
+	 * stored ad.
+	 */
 	link_url: string | null;
+	/**
+	 * The small line under the card's headline. Null on a card without one, on a plain image or
+	 * video, and on a stored ad.
+	 */
 	link_description: string | null;
+	/**
+	 * The words on the card's button, such as `Shop Now`. Null on a card without one, on a plain
+	 * image or video, and on a stored ad.
+	 */
 	call_to_action: string | null;
+	/** Meta's code for the card's button, such as `SHOP_NOW`. Null where `call_to_action` is. */
 	call_to_action_type: string | null;
+	/**
+	 * The link as the card shows it, such as `nike.com`. Null on a card without one, on a plain
+	 * image or video, and on a stored ad.
+	 */
+	link_caption: string | null;
 };
 
-/** The contact facts Meta confirmed for the name a political or issue ad is paid for by. */
+/**
+ * What the Ad Library tells about an ad behind "See ad details": its reach and audience in the
+ * EU, the UK and Brazil, who paid for it, and who a political ad was shown to.
+ */
+export type MetaAdDetails = {
+	/** The ad's id in the Ad Library, shown there as Library ID. */
+	ad_archive_id: string;
+	/**
+	 * Whom the ad reached and was aimed at in the EU. Null when Meta gives no EU facts for the
+	 * ad.
+	 */
+	eu: MetaAdReach | null;
+	/**
+	 * Whom the ad reached and was aimed at in the UK. Null when Meta gives no UK facts for the
+	 * ad.
+	 */
+	uk: MetaAdReach | null;
+	/**
+	 * Whom the ad reached and was aimed at in Brazil. Null when Meta gives no Brazil facts for the
+	 * ad.
+	 */
+	brazil: MetaAdReach | null;
+	/**
+	 * Every country `reach_by_country` names in the EU, the UK and Brazil, as ISO codes such as
+	 * `DE`. Empty when Meta lists none.
+	 */
+	countries: Array<string>;
+	/**
+	 * Who paid for the ad. Meta names a payer for an ad shown in the EU, and for one whose
+	 * advertiser it verified elsewhere, as in Singapore or Brazil. Empty when it names none.
+	 */
+	payers: Array<MetaAdPayer>;
+	/**
+	 * Whether the ad was aimed at the EU. Null when Meta does not say, as for an ad it gives no EU
+	 * facts for.
+	 */
+	targets_eu: boolean | null;
+	/**
+	 * Whether Meta took the ad down. Null when Meta does not say, as for an ad it gives no EU facts
+	 * for.
+	 */
+	is_taken_down: boolean | null;
+	/** The rules Meta says the ad broke. Empty when it names none. */
+	violations: Array<MetaAdViolation>;
+	/**
+	 * Who was shown the ad. Meta gives it only for a political or issue ad, so it is null on any
+	 * other ad.
+	 */
+	political_insights: MetaAdPoliticalInsights | null;
+};
+
+/** The contact facts Meta holds for the name behind a political or issue ad. */
 export type MetaAdDisclaimer = {
+	/** The phone number, with its country code. Null when Meta lists none. */
 	phone: string | null;
+	/** The email address. Null when Meta lists none. */
 	email: string | null;
+	/** The website. Null when Meta lists none. */
 	website: string | null;
+	/** The postal address, or only a city and state, as Meta shows it. Null when Meta lists none. */
 	address: string | null;
+	/**
+	 * How Meta confirmed the name, such as `an employer identification number (EIN)`, or Meta's own
+	 * sentence, such as `This information was provided to Meta.` Null when Meta does not say.
+	 */
 	confirmed_by: string | null;
+	/**
+	 * The day the advertiser sent these facts to Meta, as YYYY-MM-DD. Null when Meta gives no day
+	 * we can read.
+	 */
 	submitted_on: string | null;
+};
+
+/** The event an ad promotes. */
+export type MetaAdEvent = {
+	/** When the event starts, in UTC. Null when Meta gives no start. */
+	starts_at: string | null;
+	/** When the event ends, in UTC. Null when Meta gives no end. */
+	ends_at: string | null;
+	/** The time zone of the event, such as `Europe/Stockholm`. Null when Meta gives none. */
+	timezone: string | null;
+	/**
+	 * Where the event is, as the organizer wrote it: a venue, an address or both. Null when Meta
+	 * gives none.
+	 */
+	location: string | null;
 };
 
 /**
@@ -1562,206 +6369,3267 @@ export type MetaAdDisclaimer = {
  * or the brand of a paid partnership.
  */
 export type MetaAdPage = {
+	/** The Page's numeric id, the same number `/v2/raw/meta_ads/company_ads` takes as `page_id`. */
 	page_id: string;
+	/** The Page's name. Null when the ad names the Page by its id alone. */
 	name: string | null;
+	/**
+	 * The name in the Page's own link, such as `nike` in facebook.com/nike. Null when the Page has
+	 * none or the ad does not show its link.
+	 */
 	username: string | null;
+	/**
+	 * The Instagram account a `posted_as` links to in place of a Page, as an ad that runs from a
+	 * creator's Instagram account does. Null on any other Page.
+	 */
+	instagram_username: string | null;
+	/**
+	 * The Page's link on Facebook, by its username, or by its id when `username` is null. For a
+	 * `posted_as` with an `instagram_username` and no `username`, that Instagram account's link.
+	 */
 	url: string;
+	/** A link to the Page's profile picture. Null when the ad does not show it, as for `partner`. */
 	avatar_url: string | null;
+	/**
+	 * The first category of the Page, in Meta's words, such as `Sportswear`. Null when the ad does
+	 * not show it, as for `partner`.
+	 */
 	category: string | null;
+	/**
+	 * Every category of the Page, in Meta's words, such as `Sportswear` and `Product/service`. Null
+	 * when the ad does not show them, as for `partner`, and on a stored ad.
+	 */
+	categories: Array<string> | null;
+	/**
+	 * How many people like the Page, as the full number. Null when the ad does not show it, as for
+	 * `partner`.
+	 */
 	likes: number | null;
+	/** Whether Meta says the Page is deleted. Null when the answer does not say. */
 	is_deleted: boolean | null;
+};
+
+/** Who paid for an ad and who it was run for. */
+export type MetaAdPayer = {
+	/** The person or company that paid for the ad. */
+	payer: string | null;
+	/** The person or company the ad was run for, often the payer. */
+	beneficiary: string | null;
+	/**
+	 * The payer's country, as a code such as `SG`. Null when Meta does not say, as for a payer
+	 * named for the EU.
+	 */
+	payer_location: string | null;
+	/** The payer's website. Null when Meta does not say, as for a payer named for the EU. */
+	payer_website: string | null;
+	/**
+	 * The beneficiary's country, as a code such as `SG`. Null when Meta does not say, as for a
+	 * beneficiary named for the EU.
+	 */
+	beneficiary_location: string | null;
+	/**
+	 * The beneficiary's website. Null when Meta does not say, as for a beneficiary named for the
+	 * EU.
+	 */
+	beneficiary_website: string | null;
+};
+
+/** Who was shown a political or issue ad. */
+export type MetaAdPoliticalInsights = {
+	/** The country of the regions, as an ISO code such as `US`. Null when Meta names none. */
+	country: string | null;
+	/** The people shown the ad, one entry an age range. Empty when Meta lists none. */
+	by_age_and_gender: Array<MetaAdAudienceShare>;
+	/**
+	 * The people shown the ad, one entry a region, the smallest share first. Empty when Meta lists
+	 * none.
+	 */
+	by_region: Array<MetaAdRegionShare>;
+};
+
+/** One product on the page an ad links to, as the shop's own page describes it. */
+export type MetaAdProduct = {
+	/** The product's name. */
+	name: string;
+	/** The product's own page. Null when the ad's page names none. */
+	url: string | null;
+	/**
+	 * What the product costs, in `currency`. When its sizes or colors cost different amounts, it is
+	 * the price of the one the ad links to, else the lowest. Null when the page does not say.
+	 */
+	price: number | null;
+	/** The currency of `price`, as a code such as `USD`. Null when the page does not say. */
+	currency: string | null;
+	/**
+	 * Whether the product can be bought: `in_stock`, `out_of_stock`, `sold_out`, `preorder`,
+	 * `backorder`, `limited_availability`, `discontinued`, `online_only`, `in_store_only` or
+	 * `made_to_order`. Null when the page does not say.
+	 */
+	availability: string | null;
+	/** The brand the page gives the product, which can be the shop's own name. */
+	brand: string | null;
+	/**
+	 * The barcode number: GTIN, EAN, UPC or ISBN, of the size or color the ad links to when the
+	 * page lists several. Null when the page gives none.
+	 */
+	gtin: string | null;
+	/**
+	 * The shop's own code for the product, of the size or color the ad links to when the page lists
+	 * several. Null when the page gives none.
+	 */
+	sku: string | null;
+	/** The product's picture on the shop's site. */
+	image_url: string | null;
+	/** The shop's text about the product. */
+	description: string | null;
+	/**
+	 * The average of the product's reviews, out of 5 on most sites. Null when the page shows
+	 * none.
+	 */
+	rating: number | null;
+	/** How many reviews or ratings `rating` is the average of. Null when the page does not say. */
+	review_count: number | null;
+};
+
+/** The products on the pages an ad links to, read from the shop's own site. */
+export type MetaAdProducts = {
+	/** The ad's id in the Ad Library, shown there as Library ID. */
+	ad_archive_id: string;
+	/**
+	 * The page the ad's link ends on, after its redirects. An ad whose cards each link their own
+	 * page, as a catalog ad's do, answers the first card's here and the products of them all. Null
+	 * when the ad links to no web page, or to a page or chat on Facebook, Instagram, Messenger,
+	 * WhatsApp or Threads.
+	 */
+	url: string | null;
+	/**
+	 * The links of the ad's cards whose page could not be read, so `products` lacks theirs. Empty
+	 * when every page was read.
+	 */
+	unread_urls: Array<string>;
+	/**
+	 * The products the pages name in their product data (schema.org or OpenGraph), in their order.
+	 * Empty when they name none, as on a home page or a page that sells a service.
+	 */
+	products: Array<MetaAdProduct>;
+};
+
+/** Whom an ad reached and was aimed at in the EU, in the UK or in Brazil. */
+export type MetaAdReach = {
+	/**
+	 * How many accounts saw the ad there at least once, as the full number. Null when Meta does not
+	 * say.
+	 */
+	total_reach: number | null;
+	/** The gender the ad was aimed at, in Meta's words: `All`, `Men` or `Women`. */
+	gender: string | null;
+	/** The youngest age the ad was aimed at. */
+	age_min: number | null;
+	/** The oldest age the ad was aimed at, 65 for 65 and older. */
+	age_max: number | null;
+	/** The places the ad was aimed at or kept away from. */
+	locations: Array<MetaAdTargetLocation>;
+	/** The accounts reached, one entry a country. Empty when Meta lists none. */
+	reach_by_country: Array<MetaAdCountryReach>;
+};
+
+/** The share of the people shown a political or issue ad who are in one region. */
+export type MetaAdRegionShare = {
+	/** The region in Meta's words, such as `California`, or `Unknown`. */
+	region: string | null;
+	/** The share, such as 0.11 for 11%. A region under half a percent answers 0. */
+	share: number | null;
+};
+
+/** The post an ad reshares. */
+export type MetaAdResharedPost = {
+	/** The Page that wrote the post. */
+	page: MetaAdPage;
+	/** The post's text. Null when it has none. */
+	body: string | null;
+};
+
+/** A place an ad was aimed at, or kept away from. */
+export type MetaAdTargetLocation = {
+	/** The place in Meta's words, such as `Germany` or `Recife, PE, Brazil`. */
+	name: string | null;
+	/**
+	 * Meta's code for the kind of place: `countries`, `regions`, `CITY`, `MUNICIPALITY` and
+	 * others.
+	 */
+	type: string | null;
+	/** Whether the ad was kept away from the place instead of aimed at it. */
+	excluded: boolean | null;
+};
+
+/**
+ * One place, language, interest or audience that political and issue ads were targeted at, or
+ * kept from.
+ */
+export type MetaAdTargeting = {
+	/**
+	 * The target in Meta's words, such as `Ohio, United States`, `Election` or `Lookalike
+	 * audience`.
+	 */
+	name: string;
+	/**
+	 * Meta's code for the kind of target, such as `CITY` or `regions` for a place, `INTERESTS` for
+	 * a detailed one, and `HAS_DFCA_INCLUSION` for a customer list. Null when Meta gives none.
+	 */
+	type: string | null;
+	/** Whether the ads were kept from this target. Null when Meta does not say. */
+	is_excluded: boolean | null;
+	/** How many of the ads named the target. Null when Meta does not say. */
+	ads_count: number | null;
+	/**
+	 * The part of the money those ads took, from 0 to 1. One ad can name several targets, so the
+	 * shares of a list can add up to more than 1. Null when Meta does not say.
+	 */
+	spend_share: number | null;
+};
+
+/** How much of an advertiser's political and issue ads targeted one gender or age. */
+export type MetaAdTargetingShare = {
+	/**
+	 * Who was targeted: `All`, `Women` or `Men`, or one year of age such as `35`, with `65+` for
+	 * everyone older.
+	 */
+	name: string;
+	/** How many of the ads targeted them. Null when Meta does not say. */
+	ads_count: number | null;
+	/**
+	 * The part of the money those ads took, from 0 to 1. One ad counts for everyone it targeted, so
+	 * the shares of a list can add up to more than 1. Null when Meta does not say.
+	 */
+	spend_share: number | null;
+};
+
+/** A Meta rule or a law an ad broke. */
+export type MetaAdViolation = {
+	/** The rule, in Meta's words. */
+	name: string | null;
+	/** Meta's page about the rule. Null when Meta links none. */
+	url: string | null;
+	/** Whether it is a law and not one of Meta's own rules. */
+	is_legal: boolean | null;
+};
+
+/** How many ads the Ad Library lists for one advertiser or search, under the filters sent. */
+export type MetaAdsCount = {
+	/** How many ads the Ad Library lists. It counts to 50,000 and answers 50001 for any more. */
+	count: number;
+	/** Whether there are more than 50,000 ads, so `count` is not their number. */
+	is_capped: boolean;
+	/** The country the ads were counted in, as a two-letter code such as `US`, or `ALL`. */
+	country: string;
+	/** Which ads were counted: `ACTIVE`, `INACTIVE`, or `ALL` for both. */
+	status: string;
+	/** The advertiser whose ads were counted. Null for a search. */
+	page_id: string | null;
+	/** The words the ads were searched by. Null for a count of all of an advertiser's ads. */
+	query: string | null;
 };
 
 /** A Facebook Page that runs ads, as the Ad Library's lookup or our store knows it. */
 export type MetaAdvertiser = {
+	/** The Page's numeric id, the same number `/v2/raw/meta_ads/company_ads` takes as `page_id`. */
 	page_id: string;
+	/** The Page's name. Null when no read gave it. */
 	name: string | null;
+	/**
+	 * The name in the Page's own link, such as `nike` in facebook.com/nike. Null when the Page has
+	 * none.
+	 */
 	username: string | null;
+	/** The Page's link on Facebook, by its username, or by its id when `username` is null. */
 	url: string;
+	/**
+	 * A link to the Page's profile picture. Null when Meta gives none, as for many deleted
+	 * Pages.
+	 */
 	avatar_url: string | null;
+	/**
+	 * The Page's category in Meta's words, such as `Sportswear`. Null when Meta gives none, as for
+	 * a deleted Page.
+	 */
 	category: string | null;
+	/**
+	 * How many people like the Page, as the full number. Null when Meta gives none, as for a
+	 * deleted Page.
+	 */
 	likes: number | null;
+	/**
+	 * Whether the Page has Meta's verified badge. Null when no read said it, such as for a Page we
+	 * know only from its ads.
+	 */
 	is_verified: boolean | null;
+	/**
+	 * Meta's code for the Page's badge: `BLUE_VERIFIED` or `NOT_VERIFIED`. Null where `is_verified`
+	 * is.
+	 */
+	verification: string | null;
+	/**
+	 * Meta's code for the kind of Page, such as `PERSON_PROFILE`, which a brand's Page can carry
+	 * too. Only the live advertiser lookup says it, so it is null on a stored advertiser.
+	 */
+	entity_type: string | null;
+	/**
+	 * The country the Page is for, as a two-letter code such as `FR`, when a brand has one Page per
+	 * country, as Samsung does. Null on any other Page, and on a stored advertiser.
+	 */
+	country: string | null;
+	/** The Instagram account linked to the Page. Null when the Page has none or no read named it. */
 	instagram: MetaAdvertiserInstagram | null;
+	/** Whether Meta says the Page is deleted. Null when no read said it. */
 	is_deleted: boolean | null;
 	/** Ads of this Page we hold, by the running tally each stored batch adds to, as of our last read of its ads (last_crawled_at). It can lag ads_counted. Null for a Page we never read and in the search_companies list. */
 	ads_tallied: number | null;
 	/** Of ads_tallied, the ads still running at our last read. Null where ads_tallied is. */
 	active_ads_tallied: number | null;
-	/** Ads of this Page we hold, counted one by one when its insights were last built (ads_counted_at). Null where the read holds no such count, such as the directory, the watch lookup and the search_companies list, and while its first count is built. */
+	/** Ads of this Page we have saved, not all it has in the Ad Library, counted one by one when its insights were last built (ads_counted_at). Null where the read holds no such count, such as the directory, the watch lookup and the search_companies list, and while its first count is built. */
 	ads_counted: number | null;
-	/** Of ads_counted, the ads running at ads_counted_at. Null where ads_counted is. */
+	/** Of the ads of this Page we have saved (ads_counted), those running at ads_counted_at. Null where ads_counted is. */
 	active_ads_counted: number | null;
-	/** When ads_counted and active_ads_counted were counted. */
+	/** When ads_counted and active_ads_counted were counted. Null where ads_counted is. */
 	ads_counted_at: string | null;
 	/** When we last read this Page's ads; null for a Page we never read. */
 	last_crawled_at: string | null;
 };
 
+/** What the Ad Library's About tab shows of an advertiser's Page. */
+export type MetaAdvertiserAbout = {
+	/** The Page's numeric id, the same number `/v2/raw/meta_ads/company_ads` takes as `page_id`. */
+	page_id: string;
+	/** The Page's name. Null when Meta gives none. */
+	name: string | null;
+	/**
+	 * The name in the Page's own link, such as `nike` in facebook.com/nike. Null when the Page has
+	 * none.
+	 */
+	username: string | null;
+	/** The Page's link on Facebook, by its username, or by its id when `username` is null. */
+	url: string;
+	/** A link to the Page's profile picture. Null when Meta gives none. */
+	avatar_url: string | null;
+	/**
+	 * A link to the Page's cover picture. Null when Meta gives none, and the About tab gives none
+	 * today.
+	 */
+	cover_url: string | null;
+	/**
+	 * The Page's category in Meta's words, such as `Sportswear Store`. Null when Meta gives
+	 * none.
+	 */
+	category: string | null;
+	/** How many people like the Page, as the full number. Null when Meta gives none. */
+	likes: number | null;
+	/** Whether the Page has Meta's verified badge. Null when Meta does not say. */
+	is_verified: boolean | null;
+	/**
+	 * Meta's code for the Page's badge: `BLUE_VERIFIED` or `NOT_VERIFIED`. Null where `is_verified`
+	 * is.
+	 */
+	verification: string | null;
+	/**
+	 * Meta's code for the kind of Page, such as `PERSON_PROFILE`, which a brand's Page can carry
+	 * too. Null when Meta gives none.
+	 */
+	entity_type: string | null;
+	/** The Instagram account linked to the Page. Null when the Page has none. */
+	instagram: MetaAdvertiserInstagram | null;
+	/** Whether Meta says the Page is deleted. Null when Meta does not say. */
+	is_deleted: boolean | null;
+	/** Whether Meta says it took action against the Page. Null when Meta does not say. */
+	is_actioned: boolean | null;
+	/** The Page's own words about itself. Null when it wrote none. */
+	about: string | null;
+	/** When the Page was created, in UTC. Null when its history does not say. */
+	created_at: string | null;
+	/** The Page's creation, name changes and merges, newest first. Empty when Meta shows none. */
+	history: Array<MetaPageEvent>;
+	/** The business or person Meta confirmed as the Page's owner. Null when Meta shows none. */
+	owner: MetaPageOwner | null;
+	/**
+	 * Where the people who manage the Page are, most people first. Empty when Meta does not
+	 * show it.
+	 */
+	admin_countries: Array<MetaPageAdmins>;
+	/** Meta's label on the Page of a state-controlled media outlet. Null when the Page has none. */
+	state_media_label: string | null;
+	/** The brand's other Pages, such as one for each country. Empty when Meta lists none. */
+	related_pages: Array<MetaRelatedPage>;
+	/** How many of the Page's ads the Ad Library hides. Null when Meta does not say. */
+	hidden_ads_count: number | null;
+	/**
+	 * Whether the Page has ads the Ad Library shows with no content. Null when Meta does not
+	 * say.
+	 */
+	has_blank_ads: boolean | null;
+	/**
+	 * What the Page spent on ads about social issues, elections or politics in the `country` sent.
+	 * Null when Meta shows no spend there.
+	 */
+	political_spend: MetaPoliticalSpend | null;
+	/**
+	 * Other Pages that ran political or issue ads under one of this Page's "Paid for by" names.
+	 * Empty when Meta lists none.
+	 */
+	shared_disclaimer_pages: Array<MetaSharedDisclaimerPage>;
+};
+
+/** Whom an advertiser's ads about social issues, elections or politics were targeted at. */
+export type MetaAdvertiserAudience = {
+	/** The Page's numeric id, the same number `/v2/raw/meta_ads/company_ads` takes as `page_id`. */
+	page_id: string;
+	/** The Page's name. Null when Meta gives none. */
+	name: string | null;
+	/**
+	 * Whether the Page ever ran political or issue ads. Meta shows targeting for those ads alone.
+	 * Null when Meta does not say.
+	 */
+	has_political_ads: boolean | null;
+	/** How many days back the ads are counted: 7, 30 or 90. */
+	period_days: number;
+	/** The last day counted, as YYYY-MM-DD. Null when Meta gives none. */
+	data_date: string | null;
+	/**
+	 * How many political and issue ads the Page ran in the period. Null when Meta has no numbers
+	 * for the period.
+	 */
+	ads_count: number | null;
+	/**
+	 * The money they cost, in whole units of `currency`. Null when Meta has no numbers for the
+	 * period.
+	 */
+	spend: number | null;
+	/** The currency of `spend`, such as `USD`. Null when the Page ran no such ad in the period. */
+	currency: string | null;
+	/** The ads by the gender they targeted. Empty when the Page ran no such ad in the period. */
+	genders: Array<MetaAdTargetingShare>;
+	/**
+	 * The ads by each year of age they targeted, from 13. Empty when the Page ran no such ad in the
+	 * period.
+	 */
+	ages: Array<MetaAdTargetingShare>;
+	/** The places the ads were targeted at or kept from. Empty when Meta lists none. */
+	locations: Array<MetaAdTargeting>;
+	/** The languages the ads were targeted at. Empty when Meta lists none. */
+	languages: Array<MetaAdTargeting>;
+	/**
+	 * Use of the advertiser's own audiences, such as a customer list. Empty when Meta lists
+	 * none.
+	 */
+	custom_audiences: Array<MetaAdTargeting>;
+	/**
+	 * Use of audiences Meta built from people like the advertiser's own. Empty when Meta lists
+	 * none.
+	 */
+	lookalike_audiences: Array<MetaAdTargeting>;
+	/** The interests, jobs and behaviors the ads were targeted at. Empty when Meta lists none. */
+	detailed_targeting: Array<MetaAdTargeting>;
+};
+
 /** The Instagram account linked to an advertiser's Page. */
 export type MetaAdvertiserInstagram = {
+	/** The account's Instagram username. */
 	username: string;
+	/** The account's followers, as the full number. Null when Meta did not give it. */
 	followers: number | null;
+	/**
+	 * Whether the account has Instagram's blue badge. Only the live advertiser lookup says it, so
+	 * it is null on a stored advertiser.
+	 */
 	is_verified: boolean | null;
+};
+
+/** The address Meta shows of a Page's owner. */
+export type MetaPageAddress = {
+	/** The city, such as `Glen Allen`. Null when Meta shows none. */
+	city: string | null;
+	/** The state or region, such as `VA`. Null when Meta shows none. */
+	state: string | null;
+	/** The postal code. Null when Meta shows none. */
+	postal_code: string | null;
+	/**
+	 * The country's name in Meta's words, such as `United States of America`. Null when Meta shows
+	 * none.
+	 */
+	country: string | null;
+};
+
+/** How many of a Page's admins are in one country. */
+export type MetaPageAdmins = {
+	/** The country's name in Meta's words, such as `United States`. */
+	country: string;
+	/** How many people who manage the Page are there. Null when Meta gives no number. */
+	count: number | null;
+};
+
+/** One change in a Page's history. */
+export type MetaPageEvent = {
+	/** Meta's code for the change: `CREATION`, `NAME_CHANGE`, `MERGE` or another. */
+	type: string;
+	/** When it happened, in UTC. Null when Meta gives no time. */
+	at: string | null;
+};
+
+/** The business or person Meta confirmed as a Page's owner, as the Ad Library shows them. */
+export type MetaPageOwner = {
+	/** The owner's name, such as `NIKE, Inc.` Null when Meta shows none. */
+	name: string | null;
+	/** The owner's address. Null when Meta shows none. */
+	address: MetaPageAddress | null;
+	/** The owner's phone number, with its country code. Null when Meta shows none. */
+	phone: string | null;
+};
+
+/** What one "Paid for by" name spent on a Page's political and issue ads. */
+export type MetaPayerSpend = {
+	/** The "Paid for by" name. Null for ads that ran without one. */
+	payer: string | null;
+	/**
+	 * The money spent, in whole units of the country's own currency, such as dollars for `US`. Null
+	 * when Meta gives no number.
+	 */
+	amount: number | null;
+};
+
+/** What a Page spent on ads about social issues, elections or politics in one country. */
+export type MetaPoliticalSpend = {
+	/** The country the money was spent in, as a two-letter code such as `US`. */
+	country: string;
+	/**
+	 * The currency of the amounts, `USD` when `country` is `US`. Null for any other country, whose
+	 * amounts are in its own currency, which Meta does not name.
+	 */
+	currency: string | null;
+	/** The spend since Meta began to count it, by who paid. Empty when Meta gives none. */
+	lifetime: Array<MetaPayerSpend>;
+	/** The spend of the last week Meta counted, by who paid. Empty when Meta gives none. */
+	weekly: Array<MetaPayerSpend>;
+	/** The spend of the week that runs now. Null when Meta gives no number, as on most Pages. */
+	current_week: number | null;
+};
+
+/** Another Page of the same brand, such as its Page for one country. */
+export type MetaRelatedPage = {
+	/** The Page's numeric id, the same number `/v2/raw/meta_ads/company_ads` takes as `page_id`. */
+	page_id: string;
+	/** The Page's name. Null when Meta gives none. */
+	name: string | null;
+	/** The Page's link on Facebook, by its id. */
+	url: string;
+	/** A link to the Page's profile picture. Null when Meta gives none. */
+	avatar_url: string | null;
+	/** The Page's category in Meta's words, such as `Company`. Null when Meta gives none. */
+	category: string | null;
+	/** Whether the Page has Meta's verified badge. Null when Meta does not say. */
+	is_verified: boolean | null;
+	/**
+	 * The first country the Page is for, as a two-letter code such as `FR`. Null when Meta names
+	 * none.
+	 */
+	country_code: string | null;
+	/**
+	 * The countries the Page is for, in Meta's words, such as `France` or `Argentina and other
+	 * locations`. Null when Meta names none.
+	 */
+	country_name: string | null;
+};
+
+/** Another Page that ran political or issue ads under the same "Paid for by" name. */
+export type MetaSharedDisclaimerPage = {
+	/** The Page's numeric id, the same number `/v2/raw/meta_ads/company_ads` takes as `page_id`. */
+	page_id: string;
+	/** The Page's name. Null when Meta gives none. */
+	name: string | null;
+	/** The Page's link on Facebook, by its id. */
+	url: string;
+	/** A link to the Page's profile picture. Null when Meta gives none. */
+	avatar_url: string | null;
+	/** A link to the Page's cover picture. Null when it has none. */
+	cover_url: string | null;
+	/** The Page's category in Meta's words, such as `App Page`. Null when Meta gives none. */
+	category: string | null;
+	/** How many people like the Page, as the full number. Null when Meta gives none. */
+	likes: number | null;
+	/** Whether Meta says the Page is deleted. Null when Meta does not say. */
+	is_deleted: boolean | null;
+	/** The "Paid for by" names both Pages used, such as `Facebook, Inc.` */
+	payers: Array<string>;
+};
+
+export type Opens = 'video' | 'playlist' | 'channel' | 'website';
+
+/** What kind of price an answer holds. */
+export type PriceBasis = 'logged_out';
+
+/** The long text a post attaches, which Threads folds under it. */
+export type ThreadsAttachedText = {
+	/** Its title; null when it has none. */
+	title: string | null;
+	/** The whole text, without its bold and italics. */
+	text: string | null;
+	/** The preview of a link in it; null for none. */
+	link_card: ThreadsLinkCard | null;
+};
+
+/** The account that wrote a post, as the post carries it. */
+export type ThreadsAuthor = {
+	/** Threads' own id of the account. */
+	id: string | null;
+	/** The handle after @. */
+	username: string;
+	/** The name shown on the profile; null when the post does not carry it. */
+	name: string | null;
+	/** The profile's www.threads.com link. */
+	url: string;
+	/** The account has the verified check. Null when the read does not say. */
+	is_verified: boolean | null;
+	/** The profile picture, 150 pixels wide. */
+	avatar_url: string | null;
+	/** The podcast the account shows on its profile; null when it shows none. */
+	podcast: ThreadsPodcast | null;
+};
+
+/** A link under a bio. */
+export type ThreadsBioLink = {
+	/** Where it leads. */
+	url: string;
+	/** The title the account gave it; null for none. */
+	title: string | null;
+};
+
+/** A post as another post carries it: the one it quotes or reposts. */
+export type ThreadsInnerPost = {
+	/** The numeric post id. */
+	id: string;
+	/** The code in the post's link, such as "DgqUeutEh_9". */
+	code: string;
+	/** The post's www.threads.com link. */
+	url: string;
+	/** The text of the post; null when it has none. */
+	text: string | null;
+	/** When it was posted. */
+	posted_at: string | null;
+	/** Who wrote it. */
+	author: ThreadsAuthor | null;
+	/** Likes; null when Threads sent none. */
+	likes: number | null;
+	/** Direct replies. */
+	comments: number | null;
+	/** Reposts. */
+	reposts: number | null;
+	/** Posts that quote it. */
+	quotes: number | null;
+	/** Times it was sent on. */
+	shares: number | null;
+	/** Always null here: the post_views call reads them, one post a call. */
+	views: number | null;
+	/** Its photos, videos, voice notes and GIFs, then the GIF stickers in its text. */
+	media: Array<ThreadsMedia>;
+	/** The words said in its voice note or video; null when Threads sent none. */
+	transcript: string | null;
+	/** The words the text marks with #, without the #. */
+	hashtags: Array<string>;
+	/** The stock symbols its text marks with $, without the $, such as "META". */
+	cashtags: Array<string>;
+	/** The one topic Threads files the post under, such as "NFL Threads"; null for none. */
+	topic: string | null;
+	/** Threads' own id of that topic. */
+	topic_id: string | null;
+	/** The topic is a community people join. */
+	topic_is_community: boolean | null;
+	/** How many people Threads counts under the topic; null when it does not say. */
+	topic_users: number | null;
+	/** The author's badge in the topic's community, such as "MEMBER"; null for none. */
+	community_badge: string | null;
+	/** The label the author wears beside that badge; null for none. */
+	community_flair: string | null;
+	/** The trend Threads files the post under, such as "Rosalind Pryce"; null for none. */
+	trend: string | null;
+	/**
+	 * The Threads accounts its text names with @; a name Threads links to no account stays in
+	 * `text` alone.
+	 */
+	mentions: Array<ThreadsMention>;
+	/** The accounts tagged in its photo or video. */
+	tagged: Array<ThreadsMention>;
+	/** The links in its text and its link card, each once. */
+	links: Array<string>;
+	/** The preview of a link; null when the post shows none. */
+	link_card: ThreadsLinkCard | null;
+	/** The poll in it; null for none. */
+	poll: ThreadsPoll | null;
+	/** The Instagram post or reel it embeds; null for none. */
+	instagram_post: ThreadsInstagramPost | null;
+	/** The song it plays; null for none. */
+	music: ThreadsMusic | null;
+	/** The long text it attaches; null for none. */
+	attached_text: ThreadsAttachedText | null;
+	/** The podcast episode it shows as a card; null for none. */
+	podcast_episode: ThreadsPodcastEpisode | null;
+	/**
+	 * The podcast it shows as a card; null for none. `author.podcast` is the one on the author's
+	 * profile.
+	 */
+	podcast: ThreadsPodcastCard | null;
+	/** The list of favorites it shows as a card; null for none. */
+	ranked_list: ThreadsRankedList | null;
+	/** The view count it shows as a card; null for none. */
+	view_card: ThreadsViewCard | null;
+	/** The numeric ids of the posts a tap on its photo or video opens. */
+	linked_post_ids: Array<string>;
+	/** The post it answers; null when it is no reply. */
+	reply_to: ThreadsReplyTo | null;
+	/** How deep Threads places a reply under the first post, such as 1; null when not said. */
+	reply_level: number | null;
+	/** On a reply, the author of the first post in the thread. */
+	root_author: ThreadsMention | null;
+	/** Who may reply, as Threads names it, such as "everyone"; null when it does not say. */
+	reply_control: string | null;
+	/** The author of the first post in the thread liked this one. */
+	is_liked_by_author: boolean | null;
+	/** The language Threads found in the text: en, ja, ko_KR, zh_TW or zh_CN. Null for any other. */
+	language: string | null;
+	/** The text was edited after it was posted. */
+	is_edited: boolean | null;
+	/** The author pinned it to the top of their profile. */
+	is_pinned: boolean | null;
+	/** The author of the post it answers pinned this reply under it. */
+	is_pinned_reply: boolean | null;
+	/** The author hid its photo or video as a spoiler. */
+	is_spoiler: boolean | null;
+	/** The author hides its like count. */
+	likes_hidden: boolean | null;
+	/** The author marked it as a paid partnership. */
+	is_paid_partnership: boolean | null;
+	/** Threads labels it as made with AI; null when it does not say. */
+	is_ai_labeled: boolean | null;
+	/**
+	 * A ghost post, which Threads takes off the profile after 24 hours. Null when
+	 * the read does not say.
+	 */
+	is_ghost_post: boolean | null;
+	/** When Threads takes the ghost post off the profile; null when the read does not say. */
+	ghost_ends_at: string | null;
+};
+
+/** An Instagram post or reel a Threads post embeds. */
+export type ThreadsInstagramPost = {
+	/** Its instagram.com link. */
+	url: string | null;
+	/** The Instagram handle of its author. */
+	username: string | null;
+	/** Its caption; null when it has none. */
+	text: string | null;
+	/** Its photos and videos. */
+	media: Array<ThreadsMedia>;
+};
+
+/** The preview Threads draws of a link in a post. */
+export type ThreadsLinkCard = {
+	/** Where the link leads. */
+	url: string | null;
+	/** The page's title as the preview shows it. */
+	title: string | null;
+	/** The page's description; null when the preview has none. */
+	description: string | null;
+	/** The site as Threads prints it, such as "nasa.gov". */
+	domain: string | null;
+	/** The preview picture; null when it has none. */
+	image_url: string | null;
+};
+
+/** A photo, video, voice note or GIF of a post. */
+export type ThreadsMedia = {
+	/** What the file is. */
+	type: 'photo' | 'video' | 'audio' | 'gif';
+	/** The file itself, on a link that expires. */
+	url: string | null;
+	/** The still of a video or GIF; null for a photo or a voice note. */
+	preview_url: string | null;
+	/** The width in pixels; null for a voice note. */
+	width: number | null;
+	/** The height in pixels; null for a voice note. */
+	height: number | null;
+	/** A video's length in milliseconds; null for anything else, or when Threads sent none. */
+	duration_ms: number | null;
+	/** A video has sound; null for anything else. */
+	has_audio: boolean | null;
+	/** The description for screen readers; null when there is none. */
+	alt_text: string | null;
+	/**
+	 * Every size Threads serves of a photo, the widest first, its square crops among them, or
+	 * every file of a video. Empty for a voice note or a GIF.
+	 */
+	variants: Array<ThreadsMediaVariant>;
+};
+
+/** One size of a photo, or one file of a video. */
+export type ThreadsMediaVariant = {
+	/** The file, on a link that expires. */
+	url: string;
+	/** The width in pixels; null when Threads does not say, as for some videos. */
+	width: number | null;
+	/** The height in pixels; null when Threads does not say, as for some videos. */
+	height: number | null;
+};
+
+/** An account a post names with @, or one tagged in its photo or video. */
+export type ThreadsMention = {
+	/** Threads' own id of the account; for a tagged account, its Instagram id. */
+	id: string | null;
+	/** The handle after @. */
+	username: string;
+};
+
+/** The song a post plays. */
+export type ThreadsMusic = {
+	/** The song's title. */
+	title: string | null;
+	/** Who performs it, as Threads shows it. */
+	artist: string | null;
+	/** The song's cover picture. */
+	cover_url: string | null;
+	/** Where in the song the clip starts; null when Threads does not say. */
+	start_seconds: number | null;
+};
+
+/** An account as Threads' own profile read answers it. */
+export type ThreadsPerson = {
+	/** Threads' own id of the account, another number than its Instagram id. */
+	id: string;
+	/** The handle after @, such as "nasa". */
+	username: string;
+	/** The name shown on the profile; null when the account set none. */
+	name: string | null;
+	/** The profile's www.threads.com link. */
+	url: string;
+	/** The profile text; null when the account wrote none. */
+	bio: string | null;
+	/** The links under the bio, as the account wrote them. */
+	bio_links: Array<ThreadsBioLink>;
+	/** The exact follower count; null when Threads sent none. */
+	followers: number | null;
+	/** Accounts it follows. Always null: Threads shows a logged-out reader no such count. */
+	following: number | null;
+	/**
+	 * Threads it posted. Threads shows 1,000 and up shortened, such as 1.7K for 1700. Null when its
+	 * page did not answer.
+	 */
+	threads: number | null;
+	/** The account has the verified check. Null when the read does not say. */
+	is_verified: boolean | null;
+	/**
+	 * The account shows its posts only to followers it approved. Null when the read does not
+	 * say.
+	 */
+	is_private: boolean | null;
+	/** The largest profile picture Threads serves, 640 pixels wide. */
+	avatar_url: string | null;
+	/** The topics the account shows on its profile, by name. */
+	topics: Array<string>;
+	/** The podcast the account shows on its profile; null when it shows none. */
+	podcast: ThreadsPodcast | null;
+	/**
+	 * The link of the Instagram account it is tied to, which has the same handle; null when
+	 * Threads shows no Instagram account.
+	 */
+	instagram_url: string | null;
+	/** Followers of the Instagram account it is tied to; null when Threads does not show them. */
+	instagram_followers: number | null;
+	/** Accounts that Instagram account follows; null when Threads does not show them. */
+	instagram_following: number | null;
+	/**
+	 * True when the account shares its posts to the fediverse, where Mastodon users can follow it.
+	 * Null when Threads does not say, as it does for an account that shares nothing there.
+	 */
+	fediverse_enabled: boolean | null;
+};
+
+/** A post on a person's profile. */
+export type ThreadsPersonPost = {
+	/** The numeric post id. */
+	id: string;
+	/** The code in the post's link, such as "DgqUeutEh_9". */
+	code: string;
+	/** The post's www.threads.com link. */
+	url: string;
+	/** The text of the post; null when it has none. */
+	text: string | null;
+	/** When it was posted. */
+	posted_at: string | null;
+	/** Who wrote it. */
+	author: ThreadsAuthor | null;
+	/** Likes; null when Threads sent none. */
+	likes: number | null;
+	/** Direct replies. */
+	comments: number | null;
+	/** Reposts. */
+	reposts: number | null;
+	/** Posts that quote it. */
+	quotes: number | null;
+	/** Times it was sent on. */
+	shares: number | null;
+	/** Always null here: the post_views call reads them, one post a call. */
+	views: number | null;
+	/** Its photos, videos, voice notes and GIFs, then the GIF stickers in its text. */
+	media: Array<ThreadsMedia>;
+	/** The words said in its voice note or video; null when Threads sent none. */
+	transcript: string | null;
+	/** The words the text marks with #, without the #. */
+	hashtags: Array<string>;
+	/** The stock symbols its text marks with $, without the $, such as "META". */
+	cashtags: Array<string>;
+	/** The one topic Threads files the post under, such as "NFL Threads"; null for none. */
+	topic: string | null;
+	/** Threads' own id of that topic. */
+	topic_id: string | null;
+	/** The topic is a community people join. */
+	topic_is_community: boolean | null;
+	/** How many people Threads counts under the topic; null when it does not say. */
+	topic_users: number | null;
+	/** The author's badge in the topic's community, such as "MEMBER"; null for none. */
+	community_badge: string | null;
+	/** The label the author wears beside that badge; null for none. */
+	community_flair: string | null;
+	/** The trend Threads files the post under, such as "Rosalind Pryce"; null for none. */
+	trend: string | null;
+	/**
+	 * The Threads accounts its text names with @; a name Threads links to no account stays in
+	 * `text` alone.
+	 */
+	mentions: Array<ThreadsMention>;
+	/** The accounts tagged in its photo or video. */
+	tagged: Array<ThreadsMention>;
+	/** The links in its text and its link card, each once. */
+	links: Array<string>;
+	/** The preview of a link; null when the post shows none. */
+	link_card: ThreadsLinkCard | null;
+	/** The poll in it; null for none. */
+	poll: ThreadsPoll | null;
+	/** The Instagram post or reel it embeds; null for none. */
+	instagram_post: ThreadsInstagramPost | null;
+	/** The song it plays; null for none. */
+	music: ThreadsMusic | null;
+	/** The long text it attaches; null for none. */
+	attached_text: ThreadsAttachedText | null;
+	/** The podcast episode it shows as a card; null for none. */
+	podcast_episode: ThreadsPodcastEpisode | null;
+	/**
+	 * The podcast it shows as a card; null for none. `author.podcast` is the one on the author's
+	 * profile.
+	 */
+	podcast: ThreadsPodcastCard | null;
+	/** The list of favorites it shows as a card; null for none. */
+	ranked_list: ThreadsRankedList | null;
+	/** The view count it shows as a card; null for none. */
+	view_card: ThreadsViewCard | null;
+	/** The numeric ids of the posts a tap on its photo or video opens. */
+	linked_post_ids: Array<string>;
+	/** The post it answers; null when it is no reply. */
+	reply_to: ThreadsReplyTo | null;
+	/** How deep Threads places a reply under the first post, such as 1; null when not said. */
+	reply_level: number | null;
+	/** On a reply, the author of the first post in the thread. */
+	root_author: ThreadsMention | null;
+	/** Who may reply, as Threads names it, such as "everyone"; null when it does not say. */
+	reply_control: string | null;
+	/** The author of the first post in the thread liked this one. */
+	is_liked_by_author: boolean | null;
+	/** The language Threads found in the text: en, ja, ko_KR, zh_TW or zh_CN. Null for any other. */
+	language: string | null;
+	/** The text was edited after it was posted. */
+	is_edited: boolean | null;
+	/** The author pinned it to the top of their profile. */
+	is_pinned: boolean | null;
+	/** The author of the post it answers pinned this reply under it. */
+	is_pinned_reply: boolean | null;
+	/** The author hid its photo or video as a spoiler. */
+	is_spoiler: boolean | null;
+	/** The author hides its like count. */
+	likes_hidden: boolean | null;
+	/** The author marked it as a paid partnership. */
+	is_paid_partnership: boolean | null;
+	/** Threads labels it as made with AI; null when it does not say. */
+	is_ai_labeled: boolean | null;
+	/**
+	 * A ghost post, which Threads takes off the profile after 24 hours. Null when
+	 * the read does not say.
+	 */
+	is_ghost_post: boolean | null;
+	/** When Threads takes the ghost post off the profile; null when the read does not say. */
+	ghost_ends_at: string | null;
+	/** The post it quotes, or the one its reposted post quotes; null for none. */
+	quoted_post: ThreadsInnerPost | null;
+	/** The post that was reposted, when this is a repost; null otherwise. */
+	reposted_post: ThreadsInnerPost | null;
+	/** The author's own next posts under it that the profile shows, in reading order. */
+	thread: Array<ThreadsPost>;
+};
+
+/** A reply a person wrote. */
+export type ThreadsPersonReply = {
+	/** The numeric post id. */
+	id: string;
+	/** The code in the post's link, such as "DgqUeutEh_9". */
+	code: string;
+	/** The post's www.threads.com link. */
+	url: string;
+	/** The text of the post; null when it has none. */
+	text: string | null;
+	/** When it was posted. */
+	posted_at: string | null;
+	/** Who wrote it. */
+	author: ThreadsAuthor | null;
+	/** Likes; null when Threads sent none. */
+	likes: number | null;
+	/** Direct replies. */
+	comments: number | null;
+	/** Reposts. */
+	reposts: number | null;
+	/** Posts that quote it. */
+	quotes: number | null;
+	/** Times it was sent on. */
+	shares: number | null;
+	/** Always null here: the post_views call reads them, one post a call. */
+	views: number | null;
+	/** Its photos, videos, voice notes and GIFs, then the GIF stickers in its text. */
+	media: Array<ThreadsMedia>;
+	/** The words said in its voice note or video; null when Threads sent none. */
+	transcript: string | null;
+	/** The words the text marks with #, without the #. */
+	hashtags: Array<string>;
+	/** The stock symbols its text marks with $, without the $, such as "META". */
+	cashtags: Array<string>;
+	/** The one topic Threads files the post under, such as "NFL Threads"; null for none. */
+	topic: string | null;
+	/** Threads' own id of that topic. */
+	topic_id: string | null;
+	/** The topic is a community people join. */
+	topic_is_community: boolean | null;
+	/** How many people Threads counts under the topic; null when it does not say. */
+	topic_users: number | null;
+	/** The author's badge in the topic's community, such as "MEMBER"; null for none. */
+	community_badge: string | null;
+	/** The label the author wears beside that badge; null for none. */
+	community_flair: string | null;
+	/** The trend Threads files the post under, such as "Rosalind Pryce"; null for none. */
+	trend: string | null;
+	/**
+	 * The Threads accounts its text names with @; a name Threads links to no account stays in
+	 * `text` alone.
+	 */
+	mentions: Array<ThreadsMention>;
+	/** The accounts tagged in its photo or video. */
+	tagged: Array<ThreadsMention>;
+	/** The links in its text and its link card, each once. */
+	links: Array<string>;
+	/** The preview of a link; null when the post shows none. */
+	link_card: ThreadsLinkCard | null;
+	/** The poll in it; null for none. */
+	poll: ThreadsPoll | null;
+	/** The Instagram post or reel it embeds; null for none. */
+	instagram_post: ThreadsInstagramPost | null;
+	/** The song it plays; null for none. */
+	music: ThreadsMusic | null;
+	/** The long text it attaches; null for none. */
+	attached_text: ThreadsAttachedText | null;
+	/** The podcast episode it shows as a card; null for none. */
+	podcast_episode: ThreadsPodcastEpisode | null;
+	/**
+	 * The podcast it shows as a card; null for none. `author.podcast` is the one on the author's
+	 * profile.
+	 */
+	podcast: ThreadsPodcastCard | null;
+	/** The list of favorites it shows as a card; null for none. */
+	ranked_list: ThreadsRankedList | null;
+	/** The view count it shows as a card; null for none. */
+	view_card: ThreadsViewCard | null;
+	/** The numeric ids of the posts a tap on its photo or video opens. */
+	linked_post_ids: Array<string>;
+	/** The post it answers; null when it is no reply. */
+	reply_to: ThreadsReplyTo | null;
+	/** How deep Threads places a reply under the first post, such as 1; null when not said. */
+	reply_level: number | null;
+	/** On a reply, the author of the first post in the thread. */
+	root_author: ThreadsMention | null;
+	/** Who may reply, as Threads names it, such as "everyone"; null when it does not say. */
+	reply_control: string | null;
+	/** The author of the first post in the thread liked this one. */
+	is_liked_by_author: boolean | null;
+	/** The language Threads found in the text: en, ja, ko_KR, zh_TW or zh_CN. Null for any other. */
+	language: string | null;
+	/** The text was edited after it was posted. */
+	is_edited: boolean | null;
+	/** The author pinned it to the top of their profile. */
+	is_pinned: boolean | null;
+	/** The author of the post it answers pinned this reply under it. */
+	is_pinned_reply: boolean | null;
+	/** The author hid its photo or video as a spoiler. */
+	is_spoiler: boolean | null;
+	/** The author hides its like count. */
+	likes_hidden: boolean | null;
+	/** The author marked it as a paid partnership. */
+	is_paid_partnership: boolean | null;
+	/** Threads labels it as made with AI; null when it does not say. */
+	is_ai_labeled: boolean | null;
+	/**
+	 * A ghost post, which Threads takes off the profile after 24 hours. Null when
+	 * the read does not say.
+	 */
+	is_ghost_post: boolean | null;
+	/** When Threads takes the ghost post off the profile; null when the read does not say. */
+	ghost_ends_at: string | null;
+	/** The post it quotes, or the one its reposted post quotes; null for none. */
+	quoted_post: ThreadsInnerPost | null;
+	/** The post that was reposted, when this is a repost; null otherwise. */
+	reposted_post: ThreadsInnerPost | null;
+	/** The posts above it that the profile shows, the first of the thread first. */
+	parents: Array<ThreadsPost>;
+};
+
+/** The podcast an account shows on its profile. */
+export type ThreadsPodcast = {
+	/** The podcast's name. */
+	name: string;
+	/**
+	 * Its page on the platform that plays it, such as an open.spotify.com link; null when Threads
+	 * sent none.
+	 */
+	url: string | null;
+	/**
+	 * The platform that plays it, as Threads names it, such as "SPOTIFY"; null when Threads sent
+	 * none.
+	 */
+	platform: string | null;
+};
+
+/** The podcast a post shows as a card. */
+export type ThreadsPodcastCard = {
+	/** The podcast's name. */
+	name: string;
+	/**
+	 * Its page on the platform that plays it, such as an open.spotify.com link; null when Threads
+	 * sent none.
+	 */
+	url: string | null;
+	/**
+	 * The platform that plays it, as Threads names it, such as "SPOTIFY"; null when Threads sent
+	 * none.
+	 */
+	platform: string | null;
+	/** The words said in the clip the card plays; null when the card holds no transcript. */
+	transcript: string | null;
+};
+
+/** The podcast episode a post shows as a card. */
+export type ThreadsPodcastEpisode = {
+	/** The episode's name. */
+	title: string | null;
+	/** Its page on the platform that plays it, such as a podcasts.apple.com link. */
+	url: string | null;
+	/** Its cover picture; null when it has none. */
+	image_url: string | null;
+	/** The name of the podcast it is from. */
+	podcast: string | null;
+	/** The platform that plays it, as Threads names it, such as "APPLE". */
+	platform: string | null;
+};
+
+/** A poll in a post. */
+export type ThreadsPoll = {
+	/** The answers, in the order shown. */
+	options: Array<ThreadsPollOption>;
+	/** The poll takes no more votes. */
+	is_finished: boolean | null;
+	/** When it ends or ended; null when Threads does not say, as for an ended poll. */
+	ends_at: string | null;
+};
+
+/** One answer of a poll. */
+export type ThreadsPollOption = {
+	/** The answer as written. */
+	text: string;
+	/** Votes it got; null when Threads sent none. */
+	votes: number | null;
+};
+
+/** One post. */
+export type ThreadsPost = {
+	/** The numeric post id. */
+	id: string;
+	/** The code in the post's link, such as "DgqUeutEh_9". */
+	code: string;
+	/** The post's www.threads.com link. */
+	url: string;
+	/** The text of the post; null when it has none. */
+	text: string | null;
+	/** When it was posted. */
+	posted_at: string | null;
+	/** Who wrote it. */
+	author: ThreadsAuthor | null;
+	/** Likes; null when Threads sent none. */
+	likes: number | null;
+	/** Direct replies. */
+	comments: number | null;
+	/** Reposts. */
+	reposts: number | null;
+	/** Posts that quote it. */
+	quotes: number | null;
+	/** Times it was sent on. */
+	shares: number | null;
+	/** Always null here: the post_views call reads them, one post a call. */
+	views: number | null;
+	/** Its photos, videos, voice notes and GIFs, then the GIF stickers in its text. */
+	media: Array<ThreadsMedia>;
+	/** The words said in its voice note or video; null when Threads sent none. */
+	transcript: string | null;
+	/** The words the text marks with #, without the #. */
+	hashtags: Array<string>;
+	/** The stock symbols its text marks with $, without the $, such as "META". */
+	cashtags: Array<string>;
+	/** The one topic Threads files the post under, such as "NFL Threads"; null for none. */
+	topic: string | null;
+	/** Threads' own id of that topic. */
+	topic_id: string | null;
+	/** The topic is a community people join. */
+	topic_is_community: boolean | null;
+	/** How many people Threads counts under the topic; null when it does not say. */
+	topic_users: number | null;
+	/** The author's badge in the topic's community, such as "MEMBER"; null for none. */
+	community_badge: string | null;
+	/** The label the author wears beside that badge; null for none. */
+	community_flair: string | null;
+	/** The trend Threads files the post under, such as "Rosalind Pryce"; null for none. */
+	trend: string | null;
+	/**
+	 * The Threads accounts its text names with @; a name Threads links to no account stays in
+	 * `text` alone.
+	 */
+	mentions: Array<ThreadsMention>;
+	/** The accounts tagged in its photo or video. */
+	tagged: Array<ThreadsMention>;
+	/** The links in its text and its link card, each once. */
+	links: Array<string>;
+	/** The preview of a link; null when the post shows none. */
+	link_card: ThreadsLinkCard | null;
+	/** The poll in it; null for none. */
+	poll: ThreadsPoll | null;
+	/** The Instagram post or reel it embeds; null for none. */
+	instagram_post: ThreadsInstagramPost | null;
+	/** The song it plays; null for none. */
+	music: ThreadsMusic | null;
+	/** The long text it attaches; null for none. */
+	attached_text: ThreadsAttachedText | null;
+	/** The podcast episode it shows as a card; null for none. */
+	podcast_episode: ThreadsPodcastEpisode | null;
+	/**
+	 * The podcast it shows as a card; null for none. `author.podcast` is the one on the author's
+	 * profile.
+	 */
+	podcast: ThreadsPodcastCard | null;
+	/** The list of favorites it shows as a card; null for none. */
+	ranked_list: ThreadsRankedList | null;
+	/** The view count it shows as a card; null for none. */
+	view_card: ThreadsViewCard | null;
+	/** The numeric ids of the posts a tap on its photo or video opens. */
+	linked_post_ids: Array<string>;
+	/** The post it answers; null when it is no reply. */
+	reply_to: ThreadsReplyTo | null;
+	/** How deep Threads places a reply under the first post, such as 1; null when not said. */
+	reply_level: number | null;
+	/** On a reply, the author of the first post in the thread. */
+	root_author: ThreadsMention | null;
+	/** Who may reply, as Threads names it, such as "everyone"; null when it does not say. */
+	reply_control: string | null;
+	/** The author of the first post in the thread liked this one. */
+	is_liked_by_author: boolean | null;
+	/** The language Threads found in the text: en, ja, ko_KR, zh_TW or zh_CN. Null for any other. */
+	language: string | null;
+	/** The text was edited after it was posted. */
+	is_edited: boolean | null;
+	/** The author pinned it to the top of their profile. */
+	is_pinned: boolean | null;
+	/** The author of the post it answers pinned this reply under it. */
+	is_pinned_reply: boolean | null;
+	/** The author hid its photo or video as a spoiler. */
+	is_spoiler: boolean | null;
+	/** The author hides its like count. */
+	likes_hidden: boolean | null;
+	/** The author marked it as a paid partnership. */
+	is_paid_partnership: boolean | null;
+	/** Threads labels it as made with AI; null when it does not say. */
+	is_ai_labeled: boolean | null;
+	/**
+	 * A ghost post, which Threads takes off the profile after 24 hours. Null when
+	 * the read does not say.
+	 */
+	is_ghost_post: boolean | null;
+	/** When Threads takes the ghost post off the profile; null when the read does not say. */
+	ghost_ends_at: string | null;
+	/** The post it quotes, or the one its reposted post quotes; null for none. */
+	quoted_post: ThreadsInnerPost | null;
+	/** The post that was reposted, when this is a repost; null otherwise. */
+	reposted_post: ThreadsInnerPost | null;
+};
+
+/** How many times a post was seen. */
+export type ThreadsPostViews = {
+	/** The numeric post id. */
+	post_id: string;
+	/** The exact count; null when Threads shows none. */
+	views: number | null;
+};
+
+/** The list of favorites a post shows as a card, such as ten songs of a year. */
+export type ThreadsRankedList = {
+	/** The title on the card, such as "2026 Ranked: Songs"; null when it has none. */
+	title: string | null;
+	/** What it ranks, as Threads names it, such as "songs"; null when Threads sent none. */
+	kind: string | null;
+	/** The year it is about; null when Threads sent none. */
+	year: number | null;
+	/** The order of the picks counts; null when Threads does not say. */
+	is_ranked: boolean | null;
+	/** The picks in the card's order. */
+	picks: Array<ThreadsRankedPick>;
+};
+
+/** One pick of a ranked list. */
+export type ThreadsRankedPick = {
+	/** Its place in the list, 1 for the first; null when Threads sent none. */
+	position: number | null;
+	/** What was picked, such as a song's title; null when Threads sent none. */
+	title: string | null;
+	/** The line under it, such as a song's artists; null when it has none. */
+	subtitle: string | null;
+	/** Its picture, such as a song's cover; null when it has none. */
+	image_url: string | null;
+	/** The song is marked explicit; null when the pick is no song. */
+	is_explicit: boolean | null;
+};
+
+/** A reply under a post. */
+export type ThreadsReply = {
+	/** The numeric post id. */
+	id: string;
+	/** The code in the post's link, such as "DgqUeutEh_9". */
+	code: string;
+	/** The post's www.threads.com link. */
+	url: string;
+	/** The text of the post; null when it has none. */
+	text: string | null;
+	/** When it was posted. */
+	posted_at: string | null;
+	/** Who wrote it. */
+	author: ThreadsAuthor | null;
+	/** Likes; null when Threads sent none. */
+	likes: number | null;
+	/** Direct replies. */
+	comments: number | null;
+	/** Reposts. */
+	reposts: number | null;
+	/** Posts that quote it. */
+	quotes: number | null;
+	/** Times it was sent on. */
+	shares: number | null;
+	/** Always null here: the post_views call reads them, one post a call. */
+	views: number | null;
+	/** Its photos, videos, voice notes and GIFs, then the GIF stickers in its text. */
+	media: Array<ThreadsMedia>;
+	/** The words said in its voice note or video; null when Threads sent none. */
+	transcript: string | null;
+	/** The words the text marks with #, without the #. */
+	hashtags: Array<string>;
+	/** The stock symbols its text marks with $, without the $, such as "META". */
+	cashtags: Array<string>;
+	/** The one topic Threads files the post under, such as "NFL Threads"; null for none. */
+	topic: string | null;
+	/** Threads' own id of that topic. */
+	topic_id: string | null;
+	/** The topic is a community people join. */
+	topic_is_community: boolean | null;
+	/** How many people Threads counts under the topic; null when it does not say. */
+	topic_users: number | null;
+	/** The author's badge in the topic's community, such as "MEMBER"; null for none. */
+	community_badge: string | null;
+	/** The label the author wears beside that badge; null for none. */
+	community_flair: string | null;
+	/** The trend Threads files the post under, such as "Rosalind Pryce"; null for none. */
+	trend: string | null;
+	/**
+	 * The Threads accounts its text names with @; a name Threads links to no account stays in
+	 * `text` alone.
+	 */
+	mentions: Array<ThreadsMention>;
+	/** The accounts tagged in its photo or video. */
+	tagged: Array<ThreadsMention>;
+	/** The links in its text and its link card, each once. */
+	links: Array<string>;
+	/** The preview of a link; null when the post shows none. */
+	link_card: ThreadsLinkCard | null;
+	/** The poll in it; null for none. */
+	poll: ThreadsPoll | null;
+	/** The Instagram post or reel it embeds; null for none. */
+	instagram_post: ThreadsInstagramPost | null;
+	/** The song it plays; null for none. */
+	music: ThreadsMusic | null;
+	/** The long text it attaches; null for none. */
+	attached_text: ThreadsAttachedText | null;
+	/** The podcast episode it shows as a card; null for none. */
+	podcast_episode: ThreadsPodcastEpisode | null;
+	/**
+	 * The podcast it shows as a card; null for none. `author.podcast` is the one on the author's
+	 * profile.
+	 */
+	podcast: ThreadsPodcastCard | null;
+	/** The list of favorites it shows as a card; null for none. */
+	ranked_list: ThreadsRankedList | null;
+	/** The view count it shows as a card; null for none. */
+	view_card: ThreadsViewCard | null;
+	/** The numeric ids of the posts a tap on its photo or video opens. */
+	linked_post_ids: Array<string>;
+	/** The post it answers; null when it is no reply. */
+	reply_to: ThreadsReplyTo | null;
+	/** How deep Threads places a reply under the first post, such as 1; null when not said. */
+	reply_level: number | null;
+	/** On a reply, the author of the first post in the thread. */
+	root_author: ThreadsMention | null;
+	/** Who may reply, as Threads names it, such as "everyone"; null when it does not say. */
+	reply_control: string | null;
+	/** The author of the first post in the thread liked this one. */
+	is_liked_by_author: boolean | null;
+	/** The language Threads found in the text: en, ja, ko_KR, zh_TW or zh_CN. Null for any other. */
+	language: string | null;
+	/** The text was edited after it was posted. */
+	is_edited: boolean | null;
+	/** The author pinned it to the top of their profile. */
+	is_pinned: boolean | null;
+	/** The author of the post it answers pinned this reply under it. */
+	is_pinned_reply: boolean | null;
+	/** The author hid its photo or video as a spoiler. */
+	is_spoiler: boolean | null;
+	/** The author hides its like count. */
+	likes_hidden: boolean | null;
+	/** The author marked it as a paid partnership. */
+	is_paid_partnership: boolean | null;
+	/** Threads labels it as made with AI; null when it does not say. */
+	is_ai_labeled: boolean | null;
+	/**
+	 * A ghost post, which Threads takes off the profile after 24 hours. Null when
+	 * the read does not say.
+	 */
+	is_ghost_post: boolean | null;
+	/** When Threads takes the ghost post off the profile; null when the read does not say. */
+	ghost_ends_at: string | null;
+	/** The post it quotes, or the one its reposted post quotes; null for none. */
+	quoted_post: ThreadsInnerPost | null;
+	/** The post that was reposted, when this is a repost; null otherwise. */
+	reposted_post: ThreadsInnerPost | null;
+	/** The numeric id of the post it answers. */
+	parent_id: string | null;
+	/** The replies under this one that the same answer holds, not always all of them. */
+	replies: Array<ThreadsPost>;
+};
+
+/** The post a reply answers and its author. */
+export type ThreadsReplyTo = {
+	/** The numeric id of the post it answers. */
+	post_id: string | null;
+	/** The Threads id of that post's author. */
+	user_id: string | null;
+	/** The handle of that post's author. */
+	username: string | null;
+	/** The text of that post; null when this read does not carry it. */
+	text: string | null;
+};
+
+/** The card of a view count a post shows. */
+export type ThreadsViewCard = {
+	/** The views the card states; null when Threads sent none. */
+	views: number | null;
+	/** The first and last day it counts, as the card prints them; null when it prints none. */
+	dates: string | null;
+};
+
+/** A public collection of videos an account saved. */
+export type TikTokCollection = {
+	/** The collection's numeric id, sent as text, which its video list takes. */
+	id: string;
+	/** The link of the collection's page. Null when TikTok does not name its owner. */
+	url: string | null;
+	/** The name its owner gave it. Null when TikTok sends none. */
+	name: string | null;
+	/**
+	 * How many videos it holds, the ones that are gone from TikTok too. Null when TikTok sends
+	 * none.
+	 */
+	videos: number | null;
+	/** The cover image at TikTok's signed address, which expires. Null when TikTok sends none. */
+	cover_url: string | null;
+	/** The handle of the account that keeps it. Null when TikTok sends none. */
+	creator_username: string | null;
 };
 
 /** A top-level comment on a video. */
 export type TikTokComment = {
+	/** The comment's numeric id, sent as text. */
 	id: string;
+	/** The id of the video it is on. Null when the read does not name it. */
 	video_id: string | null;
+	/** The comment's words. Null on a comment with only a picture. */
 	text: string | null;
+	/** When it was posted, in UTC. Null when the read does not say. */
 	posted_at: string | null;
+	/** How many likes it has. Null when the read does not say. */
 	likes: number | null;
+	/** How many replies it has. Null when the read does not say. */
 	replies: number | null;
+	/** The video's creator liked it. Null when the read does not say. */
 	liked_by_creator: boolean | null;
+	/** The video's creator pinned it. Null when the read does not say. */
 	pinned_by_creator: boolean | null;
+	/** The video's creator wrote it. Null when the read does not say. */
+	is_by_creator: boolean | null;
+	/** The comment's language as TikTok detects it, such as en. Null when the read does not say. */
 	language: string | null;
+	/**
+	 * The picture of a photo comment, at TikTok's signed address, which expires. Null when it has
+	 * none, and on a stored comment once the link has expired.
+	 */
 	image_url: string | null;
+	/** Every picture of a photo comment, at TikTok's signed addresses, which expire. Empty on a comment with no picture, and null on every stored comment. */
+	image_urls: Array<string> | null;
+	/** The sticker in the comment, at TikTok's signed address, which expires. Null when it has none, and on a stored comment once the link has expired. */
+	sticker_url: string | null;
+	/**
+	 * What the comment holds beside its words, also once its link has expired. unknown when it has
+	 * no words and the read does not say what it holds instead. Null when it is words alone.
+	 */
+	attachment: ('photo' | 'sticker' | 'unknown') | null;
+	/** The accounts it @mentions, in the order of the text. Empty when it mentions none, and null on every stored comment. */
+	mentions: Array<TikTokCommentMention> | null;
+	/** The account that wrote it. Null only when TikTok names no handle. */
 	author: TikTokCommenter | null;
+	/**
+	 * The first replies, as many as the call's `comments_replies` asked for. Empty when the comment
+	 * has none. Null when the call asked for none, when reading them failed, and on a stored
+	 * comment.
+	 */
+	replies_items: Array<TikTokReply> | null;
+};
+
+/** An account a comment @mentions. */
+export type TikTokCommentMention = {
+	/** The account's numeric id, sent as text. */
+	user_id: string;
+	/** TikTok's long id of the account (secUid). Null when TikTok sends none. */
+	sec_uid: string | null;
+	/** The account's name as the comment shows it after @, which is not always its handle. Null when TikTok does not say where it stands in the text. */
+	name: string | null;
 };
 
 /** The account that wrote a comment. */
 export type TikTokCommenter = {
+	/**
+	 * The account's numeric id, sent as text. It stays the same when the handle changes. Null when
+	 * the read names the account by its handle alone.
+	 */
 	id: string | null;
+	/** The account's handle, in lower case and without @. */
 	username: string;
+	/**
+	 * TikTok's long id of the account (secUid). Null on a stored comment whose writer we hold no
+	 * account for.
+	 */
 	sec_uid: string | null;
+	/** The display name. Null on a stored comment whose writer we hold no account for. */
 	name: string | null;
 	/** The commenter's picture. A stored comment answers our copy of the picture of the commenter's account when the store holds that account, and null otherwise. */
 	avatar_url: string | null;
+	/**
+	 * The account has TikTok's verified badge. Null when the read does not say, as on a stored
+	 * comment whose writer we hold no account for.
+	 */
 	is_verified: boolean | null;
 };
 
 /** A TikTok account from its profile page. */
 export type TikTokCreator = {
+	/**
+	 * The account's numeric id, sent as text. It stays the same when the handle changes. Null when
+	 * the read names the account by its handle alone.
+	 */
 	id: string | null;
+	/** The account's handle, in lower case and without @. */
 	username: string;
+	/**
+	 * TikTok's long id of the account (secUid), which stays the same when the handle changes. Null
+	 * when the read names the account by its handle alone.
+	 */
 	sec_uid: string | null;
+	/** The link of the profile page, such as https://www.tiktok.com/@nike. */
 	url: string;
+	/** The name shown on the profile, which is not the handle. Null when TikTok sends none. */
 	name: string | null;
+	/** The bio. Null when the account has none. */
 	bio: string | null;
+	/** The one link TikTok shows under the bio. Null when the account has none. */
 	bio_link: string | null;
+	/**
+	 * The iPhone app the profile offers for download. Null when it offers none, and in a stored
+	 * read.
+	 */
+	app_store_url: string | null;
+	/**
+	 * The Android app the profile offers for download. Null when it offers none, and in a stored
+	 * read.
+	 */
+	google_play_url: string | null;
+	/**
+	 * The profile picture. A live read answers TikTok's signed address, which expires. Null when
+	 * TikTok sends none.
+	 */
 	avatar_url: string | null;
+	/** The account has TikTok's verified badge. Null when the read does not say. */
 	is_verified: boolean | null;
-	is_private: boolean;
+	/** The account is private. Null when no read said. */
+	is_private: boolean | null;
+	/** It is a business account. Null when the read does not say. */
 	is_business: boolean | null;
+	/**
+	 * A business account's category, such as Sports, Fitness & Outdoors. Null on a personal
+	 * account.
+	 */
 	category: string | null;
+	/** It sells on TikTok Shop. Null when the read does not say. */
 	is_shop_seller: boolean | null;
+	/** TikTok marks it as an organization. Null when the read does not say. */
 	is_organization: boolean | null;
+	/**
+	 * The account's language setting, such as en. It says nothing about the country. Null when
+	 * TikTok's answer leaves it out.
+	 */
 	language: string | null;
+	/** When the account was made, in UTC. Null when TikTok does not say. */
 	created_at: string | null;
+	/** How many accounts follow it. Null when TikTok hides the number. */
 	followers: number | null;
+	/** How many accounts it follows. Null when TikTok hides the number on the page. */
 	following: number | null;
+	/** How many accounts follow it and are followed back. Null when the read does not say. */
 	friends: number | null;
+	/** How many likes its videos got in all. Null when the read does not say. */
 	likes: number | null;
+	/** How many videos it has. Null when the read does not say. */
 	videos: number | null;
+	/**
+	 * The counts above that TikTok sent rounded, such as 9500000. The account's own read sends
+	 * full numbers, so this is empty but on a stored account we last read beside a video or in a
+	 * list.
+	 */
+	rounded_counts: Array<'followers' | 'likes'>;
+	/** The profile shows a Playlists tab. Null when the read does not say. */
 	has_playlists: boolean | null;
+	/** When the handle last changed, in UTC. Null when TikTok names no change, and on a stored account. */
+	username_changed_at: string | null;
+	/** When the name shown on the profile last changed, in UTC. Null when TikTok names no change, and on a stored account. */
+	display_name_changed_at: string | null;
+	/** How many videos the account liked. Null when TikTok says 0, because an account that hides the number says 0 too, and on a stored account. */
+	likes_given: number | null;
+	/** The id of the live the account is in now, from its profile page. TikTok leaves it out for some accounts that are live, so null does not mean the account is offline. The live_room read says whether it is. Null on a stored account. */
+	live_room_id: string | null;
+	/** The LIVE events the account announced on its profile. TikTok can leave one up after its start, so check starts_at. Empty when it announced none. Null when the read does not say, and on a stored account. */
+	scheduled_lives: Array<TikTokScheduledLive> | null;
+	/** Anyone can see the videos it liked. Null when the read does not say, and on a stored account. */
+	are_likes_public: boolean | null;
+	/** It has a story up now. Null when the read does not say, and on a stored account. */
+	has_story: boolean | null;
+};
+
+/**
+ * Figures we work out over the videos and photo posts the `posts` part read. No figure is
+ * always null, because TikTok shows views, likes, comments and shares on both. Now and then it
+ * leaves out a video's views, likes and shares, and those are then unknown, never 0. TikTok lists
+ * reposts apart, in the `reposts` part. Without the `account` part, followers are the rounded
+ * count TikTok sends beside each video, and unknown when it sends none.
+ */
+export type TikTokCreatorVideoStats = {
+	/** Mean views of the read videos, pinned ones left out. Null when none says its views. */
+	average_views: number | null;
+	/**
+	 * Median views of the read videos, pinned ones left out, which one very popular video does not
+	 * lift. Null when none says its views.
+	 */
+	median_views: number | null;
+	/** Mean likes of the posts that say their likes. Null when none does. */
+	average_likes: number | null;
+	/** Mean comments of the posts that say their comments. Null when none does. */
+	average_comments: number | null;
+	/** Mean shares of the posts that say their shares. Null when none does. */
+	average_shares: number | null;
+	/**
+	 * The mean of (likes + comments) / views over the read videos, pinned ones left out, so 0.02 is
+	 * 2%. Null when none has views.
+	 */
+	average_engagement_rate: number | null;
+	/**
+	 * The mean of (likes + comments) / followers over the posts that say both counts, so 0.02 is
+	 * 2%. Null when none does, and when the call did not read the follower count.
+	 */
+	engagement_rate_by_followers: number | null;
+	/**
+	 * Posts a week between the oldest and the newest post, over at least one day. Null with fewer
+	 * than two dated posts, and on a list that is not in date order.
+	 */
+	posts_per_week: number | null;
+	/**
+	 * The id of the read video with the most views, pinned ones left out, or with the most likes
+	 * when none says its views. Null when none says either.
+	 */
+	top_post_id: string | null;
+	/**
+	 * How many of the read posts are videos and photo posts, pinned ones left out. Null when none
+	 * says its kind.
+	 */
+	format_mix: TikTokFormatMix | null;
+	/**
+	 * How many videos the figures are over, pinned ones left out. A video that does not say a
+	 * count is in this number and not in that count's figures.
+	 */
+	posts: number;
+	/** How many videos the part read, pinned ones too. */
+	videos: number;
+};
+
+/** How many posts are videos and photo posts. */
+export type TikTokFormatMix = {
+	/** Videos. */
+	videos: number;
+	/** Photo posts. */
+	photos: number;
 };
 
 /** An account as a follower or following list shows it. */
 export type TikTokListedAccount = {
+	/**
+	 * The account's numeric id, sent as text. It stays the same when the handle changes. Null when
+	 * the read names the account by its handle alone.
+	 */
 	id: string | null;
+	/** The account's handle, in lower case and without @. */
 	username: string;
+	/**
+	 * TikTok's long id of the account (secUid), which stays the same when the handle changes. Null
+	 * when the read names the account by its handle alone.
+	 */
 	sec_uid: string | null;
+	/** The name shown on the profile, which is not the handle. Null when TikTok sends none. */
 	name: string | null;
+	/** The bio. Null when the account has none. */
 	bio: string | null;
+	/**
+	 * The profile picture at TikTok's signed address, which expires. Null when TikTok sends
+	 * none.
+	 */
 	avatar_url: string | null;
+	/** The account has TikTok's verified badge. Null when the read does not say. */
 	is_verified: boolean | null;
-	is_private: boolean;
+	/** The account is private. Null when no read said. */
+	is_private: boolean | null;
+	/** It sells on TikTok Shop. Null when the read does not say. */
 	is_shop_seller: boolean | null;
+	/** How many accounts follow it. Null when the read does not say. */
 	followers: number | null;
+	/** How many accounts it follows. Null when the read does not say. */
 	following: number | null;
+	/** How many likes its videos got in all. Null when the read does not say. */
 	likes: number | null;
+	/** How many videos it has. Null when the read does not say. */
 	videos: number | null;
+	/**
+	 * The counts above that TikTok sent rounded, such as 9500000. Empty when each is the full
+	 * number, as TikTok sends it in these lists.
+	 */
+	rounded_counts: Array<'followers' | 'likes'>;
+};
+
+/** Whether an account is live now, and the live it runs or ran last. */
+export type TikTokLive = {
+	/** The account's handle, in lower case and without @. */
+	username: string;
+	/** The link of the account's live page. */
+	url: string;
+	/** The account is live now. */
+	is_live: boolean;
+	/** TikTok's id of the live, or of the last one. Null for an account that never went live. */
+	room_id: string | null;
+	/** The live's title, or the last one's. Null when it had none. */
+	title: string | null;
+	/** When the live started, or the last one, in UTC. Null for an account that never went live. */
+	started_at: string | null;
+	/** How many people watch now. Null when the account is not live. */
+	viewers: number | null;
+	/** How many people have entered since the live started. Null when the account is not live. */
+	total_viewers: number | null;
+	/** The live's cover image, or the last one's. Null when it had none. */
+	cover_url: string | null;
+	/** The live's stream in each quality TikTok sends. Empty when the account is not live. */
+	streams: Array<TikTokLiveStream>;
+	/** The account. Null for one that never went live, where TikTok sends none. */
+	creator: TikTokOwner | null;
+};
+
+/** One quality of a live's stream. */
+export type TikTokLiveStream = {
+	/** TikTok's name of the quality, such as hd, sd or origin. */
+	quality: string;
+	/** The HLS stream (.m3u8), which most players open. Null when TikTok sends none. */
+	hls_url: string | null;
+	/** The FLV stream. Null when TikTok sends none. */
+	flv_url: string | null;
 };
 
 /** An account a video's caption @mentions. */
 export type TikTokMention = {
+	/** The mentioned account's handle, in lower case and without @. */
 	username: string;
+	/** The mentioned account's id. Null when TikTok names only the handle. */
 	user_id: string | null;
+};
+
+/** The account that made a sound, a playlist or an effect, as TikTok names it there. */
+export type TikTokOwner = {
+	/**
+	 * The account's numeric id, sent as text. It stays the same when the handle changes. Null when
+	 * TikTok sends none.
+	 */
+	id: string | null;
+	/** The account's handle, in lower case and without @. */
+	username: string;
+	/**
+	 * TikTok's long id of the account (secUid), which stays the same when the handle changes. Null
+	 * when TikTok sends none.
+	 */
+	sec_uid: string | null;
+	/** The name shown on the profile, which is not the handle. Null when TikTok sends none. */
+	name: string | null;
+	/** The bio. Null when the account has none. */
+	bio: string | null;
+	/**
+	 * The profile picture at TikTok's signed address, which expires. Null when TikTok sends
+	 * none.
+	 */
+	avatar_url: string | null;
+	/**
+	 * The account has TikTok's verified badge. Null when this read shows none, which TikTok also
+	 * does for some accounts that hold it, so read the account itself for a sure no.
+	 */
+	is_verified: boolean | null;
+	/** The account is private. Null when the read does not say. */
+	is_private: boolean | null;
 };
 
 /** One image of a photo post. */
 export type TikTokPhoto = {
+	/** The image's address, signed by TikTok, which expires. */
 	url: string;
+	/** Pixels across the full image. Null when TikTok sends no size. */
 	width: number | null;
+	/** Pixels down the full image. Null when TikTok sends no size. */
 	height: number | null;
 };
 
-/** The place tagged on a video. */
+/**
+ * The place tagged on a video. TikTok sends no latitude or longitude on any read, only the
+ * GeoNames ids of the place's city and country.
+ */
 export type TikTokPlace = {
+	/** TikTok's id of the place. */
 	id: string;
+	/** The place's name, such as Las Vegas. Null when TikTok sends none. */
 	name: string | null;
+	/** The address as TikTok writes it. Null when TikTok sends none. */
 	address: string | null;
+	/** The city's name, where TikTok names it apart from the place. Null when TikTok sends none. */
 	city: string | null;
+	/** TikTok's kind of place, such as Island or Restaurant. Null when TikTok sends none. */
 	type: string | null;
+	/** The wide group TikTok files the place in, such as Outdoors and Attractions for a church. Null when TikTok sends none, and on a video stored before we kept it. */
+	category: string | null;
+	/** The GeoNames id of the place's city, such as 5506956 for Las Vegas. TikTok sends no latitude or longitude, and GeoNames' free data gives the city's by this id. Null when TikTok sends none. */
+	city_geonames_id: string | null;
+	/** The GeoNames id of the place's country, such as 6252001 for the United States. Null when TikTok sends none. */
+	country_geonames_id: string | null;
 };
 
 /** A playlist (series) a creator curates. */
 export type TikTokPlaylist = {
+	/**
+	 * The playlist's numeric id, sent as text, as a video's series_id names it. Null when TikTok
+	 * sends none.
+	 */
 	id: string | null;
+	/** The name the creator gave the playlist. Null when TikTok sends none. */
 	name: string | null;
+	/** How many videos it holds. Null when TikTok sends none. */
 	videos: number | null;
+	/** The cover image at TikTok's signed address, which expires. Null when TikTok sends none. */
 	cover_url: string | null;
+	/** The handle of the creator it belongs to. Null when TikTok sends none. */
 	creator_username: string | null;
+};
+
+/** A reply under a comment on a video. */
+export type TikTokReply = {
+	/** The comment's numeric id, sent as text. */
+	id: string;
+	/** The id of the video it is on. Null when the read does not name it. */
+	video_id: string | null;
+	/** The comment's words. Null on a comment with only a picture. */
+	text: string | null;
+	/** When it was posted, in UTC. Null when the read does not say. */
+	posted_at: string | null;
+	/** How many likes it has. Null when the read does not say. */
+	likes: number | null;
+	/** How many replies it has. Null when the read does not say. */
+	replies: number | null;
+	/** The video's creator liked it. Null when the read does not say. */
+	liked_by_creator: boolean | null;
+	/** The video's creator pinned it. Null when the read does not say. */
+	pinned_by_creator: boolean | null;
+	/** The video's creator wrote it. Null when the read does not say. */
+	is_by_creator: boolean | null;
+	/** The comment's language as TikTok detects it, such as en. Null when the read does not say. */
+	language: string | null;
+	/**
+	 * The picture of a photo comment, at TikTok's signed address, which expires. Null when it has
+	 * none, and on a stored comment once the link has expired.
+	 */
+	image_url: string | null;
+	/** Every picture of a photo comment, at TikTok's signed addresses, which expire. Empty on a comment with no picture, and null on every stored comment. */
+	image_urls: Array<string> | null;
+	/** The sticker in the comment, at TikTok's signed address, which expires. Null when it has none, and on a stored comment once the link has expired. */
+	sticker_url: string | null;
+	/**
+	 * What the comment holds beside its words, also once its link has expired. unknown when it has
+	 * no words and the read does not say what it holds instead. Null when it is words alone.
+	 */
+	attachment: ('photo' | 'sticker' | 'unknown') | null;
+	/** The accounts it @mentions, in the order of the text. Empty when it mentions none, and null on every stored comment. */
+	mentions: Array<TikTokCommentMention> | null;
+	/** The account that wrote it. Null only when TikTok names no handle. */
+	author: TikTokCommenter | null;
+	/** The id of the comment it sits under. */
+	parent_comment_id: string;
+	/** The id of the reply it answers. Null when it answers the comment itself. */
+	replied_to_comment_id: string | null;
+};
+
+/** A LIVE the account announced on its profile. */
+export type TikTokScheduledLive = {
+	/** TikTok's numeric id of the event, sent as text. */
+	id: string;
+	/** What the creator called it. Null when it has no title. */
+	title: string | null;
+	/** When it is set to start, in UTC. Null when TikTok does not say. */
+	starts_at: string | null;
+};
+
+/** A creator whose videos sell a product's or a shop's products. */
+export type TikTokShopAffiliate = {
+	/** The creator's TikTok user id. */
+	uid: string;
+	/**
+	 * The creator's handle, without @. Null until we find it, because TikTok Shop names a
+	 * creator by user id and display name alone.
+	 */
+	unique_id: string | null;
+	/**
+	 * TikTok's long id of the account, which stays the same when the handle changes. Null while
+	 * the handle is.
+	 */
+	sec_uid: string | null;
+	/** The name shown on the creator's profile, which is not the handle. */
+	nickname: string | null;
+	/**
+	 * How many followers the creator has. Rounded when `rounded_counts` names it. Null while
+	 * the handle is, or when we hold no profile of them.
+	 */
+	followers: number | null;
+	/** When we read `followers`, in UTC. Null when we do not know. */
+	followers_read_at: string | null;
+	/** The profile picture, saved on our side. Null when we have none saved. */
+	avatar_url: string | null;
+	/** The link of the creator's TikTok profile. Null while the handle is. */
+	profile_url: string | null;
+	/** How many of their videos sell this product, or this shop's products. */
+	video_count: number;
+	/** How many different products of this shop those videos sell. 1 for a single product. */
+	product_count: number;
+	/**
+	 * How many times those videos were played in all, each video counted once. TikTok rounds
+	 * some videos' plays from 10,000 up, so this sum can be off by that much.
+	 */
+	plays: number | null;
+	/**
+	 * `followers` when it came rounded, such as 162900000. TikTok often rounds followers from
+	 * 10,000 up. Empty when it is the full number. `plays` is a sum and is never named here.
+	 */
+	rounded_counts: Array<string>;
+	/** When we last saw one of those videos sell it, in UTC. */
+	last_seen_at: string | null;
+};
+
+/**
+ * A creator's TikTok Shop side: their account once resolved, what they sell and their top
+ * selling videos.
+ */
+export type TikTokShopCreator = {
+	/** The creator's TikTok user id. */
+	uid: string;
+	/**
+	 * The creator's handle, without @. Null until we find it, because TikTok Shop names a
+	 * creator by user id and display name alone.
+	 */
+	unique_id: string | null;
+	/**
+	 * TikTok's long id of the account, which stays the same when the handle changes. Null while
+	 * the handle is.
+	 */
+	sec_uid: string | null;
+	/** The name shown on the creator's profile, which is not the handle. */
+	nickname: string | null;
+	/** The profile picture, saved on our side. Null when we have none saved. */
+	avatar_url: string | null;
+	/** The link of the creator's TikTok profile. Null while the handle is. */
+	profile_url: string | null;
+	/** True when the account has TikTok's verified badge. Null while the handle is. */
+	is_verified: boolean | null;
+	/**
+	 * How many followers the creator has. Rounded when `rounded_counts` names it. Null while
+	 * the handle is, or when we hold no profile of them.
+	 */
+	followers: number | null;
+	/** When we read `followers`, in UTC. Null when we do not know. */
+	followers_read_at: string | null;
+	/**
+	 * How many likes the creator's videos got in all. Rounded when `rounded_counts` names it.
+	 * Null while the handle is.
+	 */
+	likes: number | null;
+	/**
+	 * How many videos the profile has, those that sell nothing included. Rounded when
+	 * `rounded_counts` names it. Null while the handle is.
+	 */
+	video_count: number | null;
+	/**
+	 * The counts above that came rounded, such as 162900000. TikTok often rounds a creator's
+	 * counts from 10,000 up. Empty when each is the full number.
+	 */
+	rounded_counts: Array<'followers' | 'likes' | 'video_count'>;
+	/** The market we saw them sell in, as a two-letter country code such as US. */
+	region: string;
+	/** The id of a video in which we saw them sell. */
+	seed_video_id: string | null;
+	/** When we found the creator's handle, in UTC. Null before that. */
+	resolved_at: string | null;
+	/**
+	 * When we last went through the creator's own videos for products, in UTC. Null when we
+	 * never did.
+	 */
+	timeline_at: string | null;
+	/** When we first saw the creator sell, in UTC. */
+	first_seen_at: string | null;
+	/** When we last saw the creator sell, in UTC. */
+	last_seen_at: string | null;
+	/** How many selling videos, products and shops of the creator we know. */
+	counts: TikTokShopCreatorCounts;
+	/** Up to 10 shops whose products they sell, the ones with most of their videos first. */
+	shops: Array<TikTokShopCreatorShop>;
+	/** Up to 10 products they sell, the ones with most of their videos first. */
+	products: Array<TikTokShopCreatorProduct>;
+	/** Up to 10 of their selling videos, most played first. */
+	top_videos: Array<TikTokShopVideo>;
+};
+
+export type TikTokShopCreatorCounts = {
+	/** How many of the creator's videos sell products we hold. */
+	videos: number;
+	/** How many different products those videos sell. */
+	products: number;
+	/** How many shops sell those products. */
+	shops: number;
+};
+
+/** A product a creator's videos sell. */
+export type TikTokShopCreatorProduct = {
+	/** The product's id, the number in its page link. */
+	product_id: string;
+	/** The id of the shop that sells it. */
+	seller_id: string;
+	/** The market it is sold in, as a two-letter country code such as US. */
+	region: string;
+	/** The product's title. Null when no read has shown it yet. */
+	title: string | null;
+	/** The product's first photo, saved on our side. Null when we have none saved. */
+	image_url: string | null;
+	/** The link of the product's page on TikTok Shop. */
+	canonical_url: string | null;
+	/** The currency of the prices, such as USD. */
+	currency: string | null;
+	/**
+	 * The kind of price this is. `logged_out` is the price TikTok shows someone who is not
+	 * logged in, and it is often higher than what a buyer pays. It holds for `origin_price` too.
+	 */
+	price_basis: PriceBasis;
+	/**
+	 * True in the markets where TikTok changes the prices it shows from one read to the next,
+	 * which is every market but US and GB. Reads minutes apart differed by up to 20%. It holds for
+	 * `origin_price` too.
+	 */
+	price_is_approximate: boolean;
+	/**
+	 * The price TikTok shows for the product, in `currency`. Its variations can cost different
+	 * amounts. Null when the seller parks the product at a stand-in price far above any price it
+	 * had before.
+	 */
+	sale_price: number | null;
+	/**
+	 * The struck-through price from before the discount, in `currency`. Null when TikTok showed
+	 * none, or when `sale_price` is null.
+	 */
+	origin_price: number | null;
+	/**
+	 * The share off `origin_price`, 0 to 1, so 0.25 is 25% off. Null when there is no
+	 * `origin_price`.
+	 */
+	discount: number | null;
+	/** How many units it sold since it was listed, the "sold" number TikTok shows. */
+	sold_count: number | null;
+	/**
+	 * The average review, 1 to 5 stars. 0 when it has no reviews yet, and null when no read has
+	 * shown it.
+	 */
+	rating: number | null;
+	/** How many reviews it has. Null when no read has shown it. */
+	review_count: number | null;
+	/**
+	 * `on_sale`, `off_shelf` when the shop no longer lists it or it is out of stock, or `gone`
+	 * when TikTok Shop says it does not exist. It is as of `updated_at`.
+	 */
+	status: 'on_sale' | 'off_shelf' | 'gone';
+	/** When we first saw the product, in UTC. */
+	first_seen_at: string | null;
+	/** When we last updated this saved product, in UTC. Its price and counts are from then. */
+	updated_at: string | null;
+	/** How many of the creator's videos sell this product. */
+	creator_videos: number;
+};
+
+/** A shop whose products a creator's videos sell. */
+export type TikTokShopCreatorShop = {
+	/** The shop's id, the number in its store link. */
+	seller_id: string;
+	/** The market the shop sells in, as a two-letter country code such as US. */
+	region: string;
+	/** The shop's name. Null when we have not read the shop itself. */
+	shop_name: string | null;
+	/** The shop's logo, saved on our side. Null when we have none saved. */
+	logo_url: string | null;
+	/**
+	 * True when TikTok marks the shop as a brand. Null when it shows no such mark. It is never
+	 * false.
+	 */
+	is_brand: boolean | null;
+	/** The shop's average rating, up to 5 stars. Null when TikTok shows none. */
+	rating: number | null;
+	/**
+	 * How many people follow the shop. For a shop that names its own TikTok account it is the same
+	 * number as that creator's `followers`, the one we read last. Null when TikTok did not say, which
+	 * is common.
+	 */
+	followers: number | null;
+	/** When we read `followers`, in UTC. Null when we do not know. */
+	followers_read_at: string | null;
+	/** How many units the shop sold in all, products it no longer lists included. */
+	sold_count: number | null;
+	/**
+	 * How many products the shop listed when we last went through its whole list. Null when we
+	 * never did.
+	 */
+	product_count: number | null;
+	/** How many products the shop has on sale, as TikTok counts them. */
+	on_sell_product_count: number | null;
+	/** How many reviews the shop has. */
+	review_count: number | null;
+	/**
+	 * TikTok's own video count for the shop. It is not the number of videos that sell its
+	 * products. Null when TikTok did not say.
+	 */
+	video_count: number | null;
+	/** The currency the shop sells in, such as USD. Null when we do not know it yet. */
+	currency: string | null;
+	/**
+	 * The kind of price this is. `logged_out` is the price TikTok shows someone who is not
+	 * logged in, and it is often higher than what a buyer pays.
+	 */
+	price_basis: PriceBasis;
+	/** When we first saw the shop, in UTC. */
+	first_seen_at: string | null;
+	/** When we last updated this saved shop, in UTC. */
+	updated_at: string | null;
+	/** How many of the creator's videos sell this shop's products. */
+	creator_videos: number;
+	/** How many of this shop's products the creator's videos sell. */
+	creator_products: number;
+};
+
+/** Something a buyer picks, such as the color, with its choices. */
+export type TikTokShopOption = {
+	/** What the buyer picks, such as Color. */
+	name: string;
+	/** Every choice, in the page's order. */
+	values: Array<TikTokShopOptionValue>;
+};
+
+/** One choice of an option, such as Black. */
+export type TikTokShopOptionValue = {
+	/** The choice, such as Black. */
+	value: string;
+	/** TikTok's picture of the choice. Null when it has none. */
+	image_url: string | null;
+	/** TikTok's further pictures of the choice, without `image_url`. Empty when it has none. */
+	image_urls: Array<string>;
+};
+
+/** One product with its SKUs, category path, shop, selling videos and daily sales. */
+export type TikTokShopProduct = {
+	/**
+	 * Every picture of the product, in the page's order, as TikTok's own links. Empty when it
+	 * has none. Null when we have not read the product's page since we keep this.
+	 */
+	image_urls: Array<string> | null;
+	/**
+	 * The description's text, with a bullet as a line that starts with "- ". Null when it holds
+	 * pictures alone, or nothing.
+	 */
+	description: string | null;
+	/**
+	 * The pictures inside the description, in order, as TikTok's own links. Empty when it holds
+	 * none. Null when we have not read the product's page since we keep this.
+	 */
+	description_images: Array<string> | null;
+	/**
+	 * The specifications the page lists. Empty when it lists none. Null when we have not read
+	 * the product's page since we keep this.
+	 */
+	specifications: Array<TikTokShopSpecification> | null;
+	/**
+	 * The safety and compliance notices the page lists. Empty when it lists none, as for most
+	 * products. Null when we have not read the product's page since we keep this.
+	 */
+	warnings: Array<TikTokShopWarning> | null;
+	/** How it ships. Null when TikTok offers no shipping, such as for a sold out product. */
+	shipping: TikTokShopShipping | null;
+	/**
+	 * What a buyer picks, with every choice. Empty when there is nothing to pick. Null when we
+	 * have not read the product's page since we keep this.
+	 */
+	options: Array<TikTokShopOption> | null;
+	/**
+	 * The promotion labels on the page, such as "Flash sale" or "Free shipping". Empty when it
+	 * shows none. Null when we have not read the product's page since we keep this.
+	 */
+	labels: Array<string> | null;
+	/** When the product's sale ends, in UTC. Null when it is in no sale or the page names no end. */
+	sale_ends_at: string | null;
+	/** The seller's own video of the product. Null when the page shows none. */
+	video: TikTokShopSellerVideo | null;
+	/** TikTok's link to the size guide picture. Null when the page shows none. */
+	size_guide_url: string | null;
+	/** The product's id, the number in its page link. */
+	product_id: string;
+	/** The id of the shop that sells it. */
+	seller_id: string;
+	/** The market it is sold in, as a two-letter country code such as US. */
+	region: string;
+	/** The product's title. Null when no read has shown it yet. */
+	title: string | null;
+	/** The product's first photo, saved on our side. Null when we have none saved. */
+	image_url: string | null;
+	/** The link of the product's page on TikTok Shop. */
+	canonical_url: string | null;
+	/** The currency of the prices, such as USD. */
+	currency: string | null;
+	/**
+	 * The kind of price this is. `logged_out` is the price TikTok shows someone who is not
+	 * logged in, and it is often higher than what a buyer pays. It holds for `origin_price` too.
+	 */
+	price_basis: PriceBasis;
+	/**
+	 * True in the markets where TikTok changes the prices it shows from one read to the next,
+	 * which is every market but US and GB. Reads minutes apart differed by up to 20%. It holds for
+	 * `origin_price` too.
+	 */
+	price_is_approximate: boolean;
+	/**
+	 * The price TikTok shows for the product, in `currency`. Its variations can cost different
+	 * amounts. Null when the seller parks the product at a stand-in price far above any price it
+	 * had before.
+	 */
+	sale_price: number | null;
+	/**
+	 * The struck-through price from before the discount, in `currency`. Null when TikTok showed
+	 * none, or when `sale_price` is null.
+	 */
+	origin_price: number | null;
+	/**
+	 * The share off `origin_price`, 0 to 1, so 0.25 is 25% off. Null when there is no
+	 * `origin_price`.
+	 */
+	discount: number | null;
+	/** How many units it sold since it was listed, the "sold" number TikTok shows. */
+	sold_count: number | null;
+	/**
+	 * The average review, 1 to 5 stars. 0 when it has no reviews yet, and null when no read has
+	 * shown it.
+	 */
+	rating: number | null;
+	/** How many reviews it has. Null when no read has shown it. */
+	review_count: number | null;
+	/**
+	 * How many reviews gave each number of stars. They can add up to less than `review_count`.
+	 * Null when we have not read the product's page or it did not say.
+	 */
+	rating_histogram: TikTokShopRatingHistogram | null;
+	/**
+	 * `on_sale`, `off_shelf` when the shop no longer lists it or it is out of stock, or `gone`
+	 * when TikTok Shop says it does not exist. It is as of `updated_at`.
+	 */
+	status: 'on_sale' | 'off_shelf' | 'gone';
+	/** The brand the product's page names. Null when it names none or we have not read the page. */
+	brand_name: string | null;
+	/** The id of the product's lowest category. Null when we have not read the product's page. */
+	category_id: string | null;
+	/**
+	 * Its categories, from the root down to `category_id`. Empty when we do not know them, and
+	 * then `category_id` is null too.
+	 */
+	categories: Array<TikTokShopProductCategory>;
+	/**
+	 * The product's variations, such as each color and size, cheapest first. Empty when we have
+	 * not read the product's page, and then `detail_observed_at` is null.
+	 */
+	skus: Array<TikTokShopSku>;
+	/** The shop that sells it. */
+	shop: TikTokShopShopCard;
+	/**
+	 * How many TikTok videos we know that sell it. Null when we know none and have not read the
+	 * videos on its page.
+	 */
+	video_count: number | null;
+	/**
+	 * How many creators posted those videos. Null when we know none and have not read the
+	 * videos on its page.
+	 */
+	creator_count: number | null;
+	/** Up to 10 of the videos that sell it, most played first. Empty when we know none. */
+	top_videos: Array<TikTokShopVideo>;
+	/** Units sold and what they sold for, day by day. */
+	sales: TikTokShopSales;
+	/** When we first saw the product, in UTC. */
+	first_seen_at: string | null;
+	/** When we last saw the product anywhere on TikTok Shop, in UTC. */
+	card_observed_at: string | null;
+	/**
+	 * When we last read the product's own page, in UTC. Null when we never did, and then its
+	 * categories, variations, brand and reviews per star are unknown.
+	 */
+	detail_observed_at: string | null;
+	/** When we last updated this saved product, in UTC. Its price and counts are from then. */
+	updated_at: string | null;
+};
+
+/** A product in a shop's product list. */
+export type TikTokShopProductCard = {
+	/** The product's id, the number in its page link. */
+	product_id: string;
+	/** The id of the shop that sells it. */
+	seller_id: string;
+	/** The market it is sold in, as a two-letter country code such as US. */
+	region: string;
+	/** The product's title. Null when no read has shown it yet. */
+	title: string | null;
+	/** The product's first photo, saved on our side. Null when we have none saved. */
+	image_url: string | null;
+	/** The link of the product's page on TikTok Shop. */
+	canonical_url: string | null;
+	/** The currency of the prices, such as USD. */
+	currency: string | null;
+	/**
+	 * The kind of price this is. `logged_out` is the price TikTok shows someone who is not
+	 * logged in, and it is often higher than what a buyer pays. It holds for `origin_price` too.
+	 */
+	price_basis: PriceBasis;
+	/**
+	 * True in the markets where TikTok changes the prices it shows from one read to the next,
+	 * which is every market but US and GB. Reads minutes apart differed by up to 20%. It holds for
+	 * `origin_price` too.
+	 */
+	price_is_approximate: boolean;
+	/**
+	 * The price TikTok shows for the product, in `currency`. Its variations can cost different
+	 * amounts. Null when the seller parks the product at a stand-in price far above any price it
+	 * had before.
+	 */
+	sale_price: number | null;
+	/**
+	 * The struck-through price from before the discount, in `currency`. Null when TikTok showed
+	 * none, or when `sale_price` is null.
+	 */
+	origin_price: number | null;
+	/**
+	 * The share off `origin_price`, 0 to 1, so 0.25 is 25% off. Null when there is no
+	 * `origin_price`.
+	 */
+	discount: number | null;
+	/** How many units it sold since it was listed, the "sold" number TikTok shows. */
+	sold_count: number | null;
+	/**
+	 * The average review, 1 to 5 stars. 0 when it has no reviews yet, and null when no read has
+	 * shown it.
+	 */
+	rating: number | null;
+	/** How many reviews it has. Null when no read has shown it. */
+	review_count: number | null;
+	/**
+	 * `on_sale`, `off_shelf` when the shop no longer lists it or it is out of stock, or `gone`
+	 * when TikTok Shop says it does not exist. It is as of `updated_at`.
+	 */
+	status: 'on_sale' | 'off_shelf' | 'gone';
+	/** When we first saw the product, in UTC. */
+	first_seen_at: string | null;
+	/** When we last updated this saved product, in UTC. Its price and counts are from then. */
+	updated_at: string | null;
+};
+
+/** One category on a product's path, root first. */
+export type TikTokShopProductCategory = {
+	/** The category's id, which the product search takes. */
+	category_id: string;
+	/**
+	 * The category's name, such as Beauty & Personal Care. Null when we do not hold the
+	 * category.
+	 */
+	name: string | null;
+	/** How deep the category is. 1 is a root category. Null when we do not hold it. */
+	level: number | null;
+};
+
+/** Reviews per star. */
+export type TikTokShopRatingHistogram = {
+	/** How many reviews gave 1 star. */
+	stars_1: number;
+	/** How many reviews gave 2 stars. */
+	stars_2: number;
+	/** How many reviews gave 3 stars. */
+	stars_3: number;
+	/** How many reviews gave 4 stars. */
+	stars_4: number;
+	/** How many reviews gave 5 stars. */
+	stars_5: number;
+};
+
+/** Daily units sold and GMV of a product or of a shop's products. */
+export type TikTokShopSales = {
+	/**
+	 * False when the daily sales could not be read this time. `points` is then empty and
+	 * `error` says why.
+	 */
+	available: boolean;
+	/** How many days the series covers. */
+	days: number;
+	/** The first day of `points`, YYYY-MM-DD in UTC. */
+	starts_on: string;
+	/**
+	 * The last day of `points`, YYYY-MM-DD in UTC. A product's series ends on the day we last
+	 * read it when that is less than 7 days ago, unless you name the days.
+	 */
+	ends_on: string;
+	/** The currency of `gmv`, such as USD. */
+	currency: string | null;
+	/**
+	 * The kind of price this is. `logged_out` is the price TikTok shows someone who is not
+	 * logged in, and it is often higher than what a buyer pays. `gmv` is units times such prices,
+	 * so it is often too high too.
+	 */
+	price_basis: PriceBasis;
+	/**
+	 * Units sold over the whole series. Null when our reads do not cover it, such as a product
+	 * first read after the first day or last read 7 or more days ago. A shop's total is null when
+	 * the products we can count hold less than 90% of the units its listed products sold. It can
+	 * differ from the sum of `points`, because it counts each product up to the day we last read
+	 * it.
+	 */
+	units: number | null;
+	/**
+	 * What the units of the whole series sold for, in `currency`. Null when `units` is, when
+	 * a unit sold at a stand-in price far above any price the product had before, and in every
+	 * market but US and GB, where TikTok's prices change from read to read.
+	 */
+	gmv: number | null;
+	/** One entry a day, oldest first. Empty only when `available` is false. */
+	points: Array<TikTokShopSalesDay>;
+	/** Why the daily sales could not be read. Null when they were. */
+	error: TikTokShopSalesError | null;
+};
+
+/**
+ * One UTC day; units and GMV are null on a day no reading covers, and on a day only a sales
+ * rise over more than 14 unread days covers, since no reading says on which day those sold.
+ */
+export type TikTokShopSalesDay = {
+	/** The day, YYYY-MM-DD in UTC. */
+	day: string;
+	/**
+	 * Units sold that day. 0 is a day with no sale. Null when no read tells what sold that day.
+	 * Units sold between two reads are spread over the days between them. A shop's day is null too
+	 * when the products our reads cover that day hold less than 90% of the units its listed products
+	 * sold.
+	 */
+	units: number | null;
+	/**
+	 * What those units sold for, in the series' `currency`. Null when `units` is, when a
+	 * unit sold at a stand-in price far above any price the product had before, and in every market
+	 * but US and GB, where TikTok's prices change from read to read.
+	 */
+	gmv: number | null;
+};
+
+export type TikTokShopSalesError = {
+	/** A short code for why the daily sales could not be read. */
+	code: string;
+	/** The same reason in a sentence. */
+	message: string;
+};
+
+/** One score TikTok gives a shop. */
+export type TikTokShopScore = {
+	/** What it scores: `positive_feedback`, `issue_resolution` or `chat_satisfaction`. */
+	name: string;
+	/**
+	 * The score as TikTok shows it, such as "88%", or "<5h" for the time to solve an issue. Null
+	 * when TikTok shows none.
+	 */
+	value: string | null;
+	/** TikTok's word for the score, such as Excellent, Good or Fair. Null when it gives none. */
+	grade: string | null;
+};
+
+/** The seller's own video at the top of the product's page. */
+export type TikTokShopSellerVideo = {
+	/** TikTok's link to the video file. Null once it has expired, a few hours after our read. */
+	url: string | null;
+	/** TikTok's link to the video's cover picture. Null once it has expired. */
+	cover_url: string | null;
+	/** How long the video is, in seconds. Null when TikTok does not say. */
+	duration: number | null;
+	/** When the two links stop working, in UTC. Null when TikTok names no time. */
+	expires_at: string | null;
+};
+
+/** How the product ships to a buyer in its market, as the page offers it first. */
+export type TikTokShopShipping = {
+	/**
+	 * What shipping costs, in `currency`. It is the lowest fee when it depends on the address.
+	 * Null when TikTok names no fee.
+	 */
+	fee: number | null;
+	/**
+	 * The fee before TikTok's or the shop's discount, in `currency`. Null when TikTok
+	 * names none.
+	 */
+	original_fee: number | null;
+	/** The currency of the amounts here, such as USD. Null when TikTok names none. */
+	currency: string | null;
+	/** The order total from which shipping is free, in `currency`. Null when the page names none. */
+	free_over: number | null;
+	/** True when the page says shipping is free. Null when it does not say. */
+	is_free: boolean | null;
+	/** The fewest days until it arrives. Null when TikTok gives no estimate. */
+	delivery_min_days: number | null;
+	/** The most days until it arrives. Null when TikTok gives no estimate. */
+	delivery_max_days: number | null;
+	/**
+	 * The arrival dates as TikTok writes them, such as "Dec 30 - Jan 2". Null when it gives
+	 * none.
+	 */
+	delivery_estimate: string | null;
+	/** The shipping service, such as "Standard shipping". Null when TikTok names none. */
+	method: string | null;
+	/**
+	 * `local` when it ships from inside the market, or `overseas`. Null when TikTok does not
+	 * say.
+	 */
+	ships_from: string | null;
+};
+
+/** One shop with its counts, top products and daily sales. */
+export type TikTokShopShop = {
+	/**
+	 * TikTok's scores of the shop. Empty when it shows none. Null when we have not read the
+	 * shop itself since we keep this.
+	 */
+	scores: Array<TikTokShopScore> | null;
+	/** The TikTok user id of the shop's official account. Null when it names none. */
+	tiktok_uid: string | null;
+	/**
+	 * The display name of that account, which is not its handle. Null when the shop names
+	 * none.
+	 */
+	tiktok_name: string | null;
+	/** The badge beside the shop's name, such as "OFFICIAL SHOP". Null when it has none. */
+	badge: string | null;
+	/**
+	 * How many units the shop sold in every market, products it no longer lists included. Null
+	 * when TikTok does not say.
+	 */
+	global_sold_count: number | null;
+	/**
+	 * The line TikTok writes about the shop, with its rounded sales and followers. Null when it
+	 * writes none.
+	 */
+	slogan: string | null;
+	/** The story the brand wrote about itself. Null when it wrote none, as for most shops. */
+	brand_story: string | null;
+	/**
+	 * True when the shop has TikTok Shop's Top rated badge. It comes from the last live read of
+	 * the shop that named it. Null when no live read has, because TikTok names it on some reads and
+	 * not on others.
+	 */
+	is_top_rated: boolean | null;
+	/**
+	 * The sections the shop's own page sorts its products into, such as Beauty & Care. It comes
+	 * from the last live read of the shop that named them. Empty when the page has none. Null when
+	 * no live read named them, because TikTok names them on some reads and not on others.
+	 */
+	product_sections: Array<TikTokShopShopSection> | null;
+	/** The shop's id, the number in its store link. */
+	seller_id: string;
+	/** The market the shop sells in, as a two-letter country code such as US. */
+	region: string;
+	/** TikTok's id of the seller across markets. Null when we have not read the shop itself. */
+	global_seller_id: string | null;
+	/** The shop's name. Null when we have not read the shop itself. */
+	shop_name: string | null;
+	/** The shop's logo, saved on our side. Null when we have none saved. */
+	logo_url: string | null;
+	/** The link of the shop's store page. Null when we have not read the shop itself. */
+	store_url: string | null;
+	/**
+	 * True when TikTok marks the shop as a brand. Null when it shows no such mark. It is never
+	 * false.
+	 */
+	is_brand: boolean | null;
+	/** The legal name of the seller. Null when no page we read named it. */
+	business_name: string | null;
+	/** The legal address of the seller. Null when no page we read named it. */
+	business_address: string | null;
+	/** The shop's average rating, up to 5 stars. Null when TikTok shows none. */
+	rating: number | null;
+	/**
+	 * How many people follow the shop. For a shop that names its own TikTok account it is the same
+	 * number as that creator's `followers`, the one we read last. Null when TikTok did not say, which
+	 * is common.
+	 */
+	followers: number | null;
+	/** When we read `followers`, in UTC. Null when we do not know. */
+	followers_read_at: string | null;
+	/** How many units the shop sold in all, products it no longer lists included. */
+	sold_count: number | null;
+	/**
+	 * How many products the shop listed when we last went through its whole list. Null when we
+	 * never did.
+	 */
+	product_count: number | null;
+	/** How many products the shop has on sale, as TikTok counts them. */
+	on_sell_product_count: number | null;
+	/** How many reviews the shop has. */
+	review_count: number | null;
+	/**
+	 * TikTok's own video count for the shop. It is not the number of videos that sell its
+	 * products. Null when TikTok did not say.
+	 */
+	video_count: number | null;
+	/** The currency the shop sells in, such as USD. Null when we do not know it yet. */
+	currency: string | null;
+	/**
+	 * The kind of price this is. `logged_out` is the price TikTok shows someone who is not
+	 * logged in, and it is often higher than what a buyer pays.
+	 */
+	price_basis: PriceBasis;
+	/** How many products, selling videos and creators of the shop we hold. */
+	counts: TikTokShopShopCounts;
+	/** Up to 10 of its products, most units sold first. */
+	top_products: Array<TikTokShopProductCard>;
+	/** Units its products sold and what they sold for, day by day. */
+	sales: TikTokShopSales;
+	/** When we first saw the shop, in UTC. */
+	first_seen_at: string | null;
+	/** When we last went through the shop's whole product list, in UTC. Null when we never did. */
+	walked_at: string | null;
+	/** When we last read the shop itself, in UTC. Null when we never did. */
+	info_observed_at: string | null;
+	/** When we last updated this saved shop, in UTC. */
+	updated_at: string | null;
+};
+
+/** A shop as a list row: a shop search hit, the shop on a product page. */
+export type TikTokShopShopCard = {
+	/** The shop's id, the number in its store link. */
+	seller_id: string;
+	/** The market the shop sells in, as a two-letter country code such as US. */
+	region: string;
+	/** The shop's name. Null when we have not read the shop itself. */
+	shop_name: string | null;
+	/** The shop's logo, saved on our side. Null when we have none saved. */
+	logo_url: string | null;
+	/**
+	 * True when TikTok marks the shop as a brand. Null when it shows no such mark. It is never
+	 * false.
+	 */
+	is_brand: boolean | null;
+	/** The shop's average rating, up to 5 stars. Null when TikTok shows none. */
+	rating: number | null;
+	/**
+	 * How many people follow the shop. For a shop that names its own TikTok account it is the same
+	 * number as that creator's `followers`, the one we read last. Null when TikTok did not say, which
+	 * is common.
+	 */
+	followers: number | null;
+	/** When we read `followers`, in UTC. Null when we do not know. */
+	followers_read_at: string | null;
+	/** How many units the shop sold in all, products it no longer lists included. */
+	sold_count: number | null;
+	/**
+	 * How many products the shop listed when we last went through its whole list. Null when we
+	 * never did.
+	 */
+	product_count: number | null;
+	/** How many products the shop has on sale, as TikTok counts them. */
+	on_sell_product_count: number | null;
+	/** How many reviews the shop has. */
+	review_count: number | null;
+	/**
+	 * TikTok's own video count for the shop. It is not the number of videos that sell its
+	 * products. Null when TikTok did not say.
+	 */
+	video_count: number | null;
+	/** The currency the shop sells in, such as USD. Null when we do not know it yet. */
+	currency: string | null;
+	/**
+	 * The kind of price this is. `logged_out` is the price TikTok shows someone who is not
+	 * logged in, and it is often higher than what a buyer pays.
+	 */
+	price_basis: PriceBasis;
+	/** When we first saw the shop, in UTC. */
+	first_seen_at: string | null;
+	/** When we last updated this saved shop, in UTC. */
+	updated_at: string | null;
+};
+
+/** What we store about a shop, counted when it was read. */
+export type TikTokShopShopCounts = {
+	/** How many of the shop's products we hold, in any status. */
+	products: number;
+	/** How many of them are on sale. */
+	on_sale: number;
+	/** How many of them the shop no longer lists, or are out of stock. */
+	off_shelf: number;
+	/** How many of them TikTok Shop says do not exist. */
+	gone: number;
+	/** How many of them sold at least one unit. */
+	sold_products: number;
+	/**
+	 * How many TikTok videos we know that sell the shop's products. Null when we know none and
+	 * have not looked at every product.
+	 */
+	selling_videos: number | null;
+	/**
+	 * How many creators posted those videos. Null when we know none and have not looked at
+	 * every product.
+	 */
+	creators: number | null;
+};
+
+/** One section of a shop's own page, such as Beauty & Care. */
+export type TikTokShopShopSection = {
+	/** The section's name. */
+	name: string;
+	/** How many of the shop's products are in it. Null when TikTok does not say. */
+	product_count: number | null;
+};
+
+/** One variation of a product, such as a color and size. */
+export type TikTokShopSku = {
+	/** TikTok's picture of the variation. Null when it has none of its own. */
+	image_url: string | null;
+	/**
+	 * The struck-through price from before the discount, in the product's currency. It
+	 * is approximate where the product's price is. Null when the variation has no discount.
+	 */
+	origin_price: number | null;
+	/**
+	 * The choices that make up the variation. Empty when the product has none to pick. Null
+	 * when we have not read the product's page since we keep this.
+	 */
+	options: Array<TikTokShopVariantOption> | null;
+	/** The most units one buyer can order. Null when TikTok names no limit. */
+	purchase_limit: number | null;
+	/** TikTok's number for this variation of the product. */
+	sku_id: string;
+	/** What sets the variation apart, as TikTok lists it, such as "Color: Black / Size: M". */
+	props: string | null;
+	/**
+	 * The variation's price, in `currency`. Null when the seller parks it at a stand-in price
+	 * far above the product's highest original price and its other variations.
+	 */
+	price: number | null;
+	/** The currency of `price`, such as USD. */
+	currency: string | null;
+	/**
+	 * The kind of price this is. `logged_out` is the price TikTok shows someone who is not
+	 * logged in, and it is often higher than what a buyer pays.
+	 */
+	price_basis: PriceBasis;
+	/**
+	 * True in the markets where TikTok changes the prices it shows from one read to the next,
+	 * which is every market but US and GB. Reads minutes apart differed by up to 20%.
+	 */
+	price_is_approximate: boolean;
+	/** How many units are in stock. 0 is sold out. */
+	stock: number | null;
+	/** When we last read the variation, in UTC. */
+	observed_at: string | null;
+};
+
+/** One line of a product's specifications. */
+export type TikTokShopSpecification = {
+	/** What the line says, such as Material. */
+	name: string;
+	/** The value, such as Cotton. */
+	value: string;
+};
+
+/** The choice one variation stands for. */
+export type TikTokShopVariantOption = {
+	/** The option, such as Color. */
+	name: string;
+	/** The choice, such as Black. */
+	value: string;
+};
+
+/** A TikTok video that sells TikTok Shop products. */
+export type TikTokShopVideo = {
+	/** TikTok's number for the video, the last part of its link. */
+	video_id: string;
+	/**
+	 * The video's page on TikTok. The handle in it is `_` when we do not know the creator's,
+	 * and TikTok opens that link too.
+	 */
+	url: string | null;
+	/** The creator who posted it. Null when we do not know them. */
+	creator: TikTokShopVideoCreator | null;
+	/** The products the video sells, among those of the product, shop or creator you asked for. */
+	product_ids: Array<string>;
+	/** The caption. Null when the video has none or we have not read it. */
+	caption: string | null;
+	/** The cover picture, saved on our side. Null when it is no longer to be had. */
+	cover_url: string | null;
+	/** When it was posted, in UTC. */
+	posted_at: string | null;
+	/** How many times it was played. Rounded when `rounded_counts` names it. */
+	plays: number | null;
+	/** How many likes it has. Rounded when `rounded_counts` names it. */
+	likes: number | null;
+	/**
+	 * How many comments it has. Null when we know the video only from the product's page, which
+	 * does not say.
+	 */
+	comments: number | null;
+	/**
+	 * How many times it was shared. Null when we know the video only from the product's page,
+	 * which does not say.
+	 */
+	shares: number | null;
+	/**
+	 * The counts above that came rounded, such as 162900000. TikTok often rounds a video's
+	 * counts from 10,000 up. Empty when each is the full number.
+	 */
+	rounded_counts: Array<'plays' | 'likes' | 'comments' | 'shares'>;
+	/** How long the video is, in seconds. Null on a photo post, or when we have not read it. */
+	duration: number | null;
+	/**
+	 * The ad label TikTok shows on the video, in TikTok's words, such as "#sponsored", "Creator
+	 * earns commission" or "#Werbung". Null when we saw none.
+	 */
+	ad_label: string | null;
+	/**
+	 * What `ad_label` means. `commission` is TikTok's line for a creator who earns a share of
+	 * each sale, and `sponsored` is a paid ad. Null when there is no label or we do not know its
+	 * words.
+	 */
+	ad_kind: ('sponsored' | 'commission') | null;
+	/** The AI label TikTok shows on the video, such as "AI-generated". Null when we saw none. */
+	ai_label: string | null;
+	/** True when we saw the product link on the video itself. */
+	via_anchor: boolean;
+	/** True when we saw the video listed on the product's own page. */
+	via_product_page: boolean;
+	/** When we first saw the video sell one of `product_ids`, in UTC. */
+	first_seen_at: string | null;
+	/** When we last saw it, in UTC. */
+	last_seen_at: string | null;
+};
+
+/**
+ * The TikTok creator who posted a selling video. Before we resolve the uid to an account,
+ * only `uid` and `nickname` are known.
+ */
+export type TikTokShopVideoCreator = {
+	/** The creator's TikTok user id. */
+	uid: string;
+	/**
+	 * The creator's handle, without @. Null until we find it, because TikTok Shop names a
+	 * creator by user id and display name alone.
+	 */
+	unique_id: string | null;
+	/**
+	 * TikTok's long id of the account, which stays the same when the handle changes. Null while
+	 * the handle is.
+	 */
+	sec_uid: string | null;
+	/** The name shown on the creator's profile, which is not the handle. */
+	nickname: string | null;
+	/**
+	 * How many followers the creator has. Rounded when `rounded_counts` names it. Null while
+	 * the handle is, or when we hold no profile of them.
+	 */
+	followers: number | null;
+	/** When we read `followers`, in UTC. Null when we do not know. */
+	followers_read_at: string | null;
+	/**
+	 * The counts above that came rounded, such as 162900000. TikTok rounds followers from
+	 * 10,000 up beside a video. Empty when each is the full number.
+	 */
+	rounded_counts: Array<string>;
+	/** The profile picture, saved on our side. Null when we have none saved. */
+	avatar_url: string | null;
+	/** The link of the creator's TikTok profile. Null while the handle is. */
+	profile_url: string | null;
+};
+
+/** A safety or compliance notice on a product's page. */
+export type TikTokShopWarning = {
+	/** The short line TikTok shows, such as "WARNING: Disclaimer". */
+	title: string;
+	/** The whole notice. Null when TikTok gives only the short line. */
+	text: string | null;
 };
 
 /** The sound a video uses. */
 export type TikTokSound = {
+	/** The sound's id, which a sound's video list takes. Null when TikTok gives the sound none. */
 	id: string | null;
+	/**
+	 * What TikTok calls the sound, such as original sound for a creator's own. Null when TikTok
+	 * sends none.
+	 */
 	title: string | null;
+	/**
+	 * The sound's author as TikTok names it, which is the creator's display name on an original
+	 * sound. Null when TikTok sends none.
+	 */
 	author: string | null;
+	/** The album of a song. Null on a sound with none. */
 	album: string | null;
+	/** The length in seconds. Null when TikTok sends none. */
 	duration: number | null;
+	/**
+	 * The sound was made for a video, so it is not a released song. Null when the read does not
+	 * say.
+	 */
 	is_original: boolean | null;
+	/** TikTok marks the sound as copyrighted. Null when the read does not say. */
 	is_copyrighted: boolean | null;
+	/** The sound's cover image. Null on a stored video, because TikTok's signed address expires. */
 	cover_url: string | null;
+	/** The sound's audio file, at TikTok's signed address, which opens for 6 to 24 hours after the read. Null on a stored video and where TikTok sends none. */
+	play_url: string | null;
+	/** TikTok lets businesses use the sound in promotional videos. Null when the read does not say. */
+	is_commercial_use_allowed: boolean | null;
+	/** The song's id on Apple Music. Null when TikTok links none. */
+	apple_music_id: string | null;
+	/** The song's id on Spotify. Null when TikTok links none. */
+	spotify_id: string | null;
+};
+
+/** One story an account has up. */
+export type TikTokStory = {
+	/** The video's numeric id, sent as text. */
+	id: string;
+	/** The link of the video's page. */
+	url: string;
+	/** video, or photo for a photo post. Null on a stored video whose read did not keep it. */
+	kind: ('video' | 'photo') | null;
+	/** What the creator wrote under the video, its hashtags included. Null when there is none. */
+	caption: string | null;
+	/** A photo post's title. Null on a video. */
+	title: string | null;
+	/** When it was posted, in UTC. Null when the read does not say. */
+	posted_at: string | null;
+	/** The two-letter code of the country the video was made in, as TikTok says it, such as US. It is not where the creator lives. Only the video's own read states it, so it is null in every list of videos. */
+	country: string | null;
+	/** The caption's language as TikTok detects it. See spoken_language for the language heard in the video. Null when TikTok names none. */
+	language: string | null;
+	/** The language spoken in the video, such as en, as TikTok's captions hear it. Null when TikTok made no captions for the video. */
+	spoken_language: string | null;
+	/** The text the creator put on the video with TikTok's text tool. Text that is part of the picture itself is not here. Null when the read does not say, such as a video stored before December 2026. */
+	on_screen_text: Array<string> | null;
+	/** The hashtags, lowercased and without #. */
+	hashtags: Array<string>;
+	/** The hashtags TikTok lists on the video, each with its id. hashtags can name more, because it also reads the caption. Empty when TikTok lists none, and null when the read does not say and on a stored video. */
+	hashtag_details: Array<TikTokVideoHashtag> | null;
+	/** The accounts the caption @mentions. */
+	mentions: Array<TikTokMention>;
+	/** How many times it was played. Null when the read does not say. */
+	plays: number | null;
+	/** How many likes it has. Null when the read does not say. */
+	likes: number | null;
+	/** How many comments it has. Null when the read does not say. */
+	comments: number | null;
+	/** How many times it was shared. Null when the read does not say. */
+	shares: number | null;
+	/** How many people saved it to their Favorites. Null when the read does not say. */
+	saves: number | null;
+	/** The counts above that TikTok sent rounded, such as 2400000. */
+	rounded_counts: Array<'plays' | 'likes' | 'comments' | 'shares'>;
+	/** The length in seconds. Null on a photo post. */
+	duration: number | null;
+	/** Pixels across the video, or a photo post's cover. Null when TikTok sends none. */
+	width: number | null;
+	/** Pixels down the video, or a photo post's cover. Null when TikTok sends none. */
+	height: number | null;
+	/** The quality of the video file, such as 720p. Null on a photo post. */
+	quality: string | null;
+	/** The still image shown before it plays, at an address that expires. Null when TikTok sends none. */
+	cover_url: string | null;
+	/** TikTok's own description of the cover image. Null when TikTok sends none. */
+	cover_alt_text: string | null;
+	/** The moving image shown before it plays, at an address that expires. Null on a photo post and a stored video. */
+	animated_cover_url: string | null;
+	/** Our link to the video's mp4, which opens with no key or cookie and stops 7 to 8 days after the read. Null on a photo post, a stored video, and a video TikTok sends no file for, as on videos that sell a TikTok Shop product. */
+	play_url: string | null;
+	/** The codec, bitrate, size and pixels of the video's file in each quality TikTok sends. play_url opens the video. Empty on a photo post, and null on a stored video. */
+	qualities: Array<TikTokVideoQuality> | null;
+	/** The links TikTok shows over the caption, such as to an effect. Empty when the video has none, and null on a stored video. */
+	links: Array<TikTokVideoLink> | null;
+	/** The TikTok Shop products tagged on it, which a video search and the video's own page can name. Null when the read names none, which does not say the video has none. */
+	products: Array<TikTokVideoProduct> | null;
+	/** The warnings TikTok shows on the video, such as that its actions are done by professionals. Null when the read names none, and on a stored video. */
+	warnings: Array<string> | null;
+	/** The searches TikTok suggests beside the video. Empty when it suggests none, and null on a list and a stored video, which leave them out. */
+	suggested_searches: Array<string> | null;
+	/** A photo post's images in order. Empty on a video, and null on a stored photo post, because TikTok's signed addresses expire. */
+	photos: Array<TikTokPhoto> | null;
+	/** The languages of TikTok's own caption tracks, whose text a transcript read answers. Empty when TikTok made none, and null when the read does not say. */
+	caption_languages: Array<string> | null;
+	/** The song or original sound it plays. Null when TikTok names none. */
+	sound: TikTokSound | null;
+	/** TikTok marks the video as muted, most often one whose sound it no longer gives a file of. The video file can still have its sound, and TikTok does not say whether it or the creator set the mark. Null when the read does not say and on a stored video. */
+	is_muted: boolean | null;
+	/** The place the creator tagged. Null on a video with no place. */
+	place: TikTokPlace | null;
+	/** The id of the creator's playlist it is in. Null when it is in none. */
+	series_id: string | null;
+	/** TikTok's content categories for the video, such as Beauty & Care. The video's own read and the video search name them on most videos. Null when the read names none, as in a creator's, hashtag's or sound's list. */
+	labels: Array<string> | null;
+	/** The badges TikTok puts on the video in search results, such as Top liked. A badge belongs to that search, while labels are the video's own categories. Null when the read names none, as every read but a search does, and on a stored video. */
+	search_badges: Array<string> | null;
+	/** The names of the effects used in the video. Empty when it uses none. Only a read of the video itself says, so it is null in a list of videos and on a stored video. */
+	effects: Array<string> | null;
+	/** The effects used in the video, each with its id. Empty when it uses none. Only a read of the video itself says, so it is null in a list of videos and on a stored video. */
+	effect_details: Array<TikTokVideoEffect> | null;
+	/** TikTok's ad flag: the video is set up to run as an ad, as most of a brand's own videos are. It does not mean a paid partnership, which is is_paid_partnership. Null when the read does not say. */
+	is_ad: boolean | null;
+	/** The video carries TikTok's Paid partnership label, which a creator turns on for a video a brand paid for. Null when the read does not say, such as a video search saved before December 2026. */
+	is_paid_partnership: boolean | null;
+	/** The partner brand TikTok names on a paid partnership, such as Adobe. Mostly null, also when a brand paid: TikTok names it on about 1 paid video in 10, only in a list of videos and only to a visitor from Brazil, and our reads leave from any country. The video's own read rarely names it. */
+	partner_brand: string | null;
+	/** The TikTok handle of the partner brand on a paid partnership, such as adobe. Nearly always null, also when a brand paid: TikTok names it on fewer than 1 paid video in 200, and we have seen it only in a list of videos. Such a video can have no partner_brand. */
+	partner_brand_handle: string | null;
+	/** The video links a TikTok Shop product. Null when the read does not say. */
+	is_shop_video: boolean | null;
+	/** The video is marked as AI-generated, by its creator or by TikTok. Null when the read does not say. */
+	has_ai_label: boolean | null;
+	/** TikTok's code of the AI-generated label on the video, 1 or 2. Null when it has none. TikTok does not publish what tells 1 from 2, so has_ai_label is the plain answer. */
+	ai_label: number | null;
+	/** Pinned on the creator's profile. Only the creator's own video list says, so it is null elsewhere, and on a stored video whose creator's list no read has marked yet. */
+	is_pinned: boolean | null;
+	/** Other accounts may duet it. Null when the read does not say. */
+	duet_allowed: boolean | null;
+	/** The id of the video this one is a duet of. Null when TikTok names none, and on a stored video. */
+	duet_of_video_id: string | null;
+	/** Other accounts may stitch it. Null when the read does not say. */
+	stitch_allowed: boolean | null;
+	/** The creator. Null only when the post names no author handle. */
+	author: TikTokVideoAuthor | null;
+	/** When TikTok takes the story down, in UTC. Null when the read does not say. */
+	expires_at: string | null;
 };
 
 /** A video's own caption track as text. */
 export type TikTokTranscript = {
+	/** The video's numeric id, sent as text. */
 	video_id: string;
+	/** The language of the words, such as en. Null when TikTok names none. */
 	language: string | null;
+	/** The WebVTT caption file TikTok served, signed and expiring within days. Null when TikTok sends none. */
 	caption_url: string | null;
+	/** The words of the captions, one caption a line. Null when the caption file could not be read. */
 	text: string | null;
+	/** Null today. */
+	source: ('captions' | 'speech') | null;
+	/** Null today. */
+	segments: Array<TikTokTranscriptSegment> | null;
+	/** Null today. */
+	duration_s: number | null;
+	/** Null today. */
+	has_speech: boolean | null;
+};
+
+/** One caption of a video. */
+export type TikTokTranscriptSegment = {
+	/** When it starts, in seconds from the start of the video. */
+	start: number;
+	/** When it ends, in seconds from the start of the video. */
+	end: number;
+	/** The words said. */
+	text: string;
 };
 
 /** One TikTok post: a video or a photo post. */
 export type TikTokVideo = {
+	/** The video's numeric id, sent as text. */
 	id: string;
+	/** The link of the video's page. */
 	url: string;
+	/** video, or photo for a photo post. Null on a stored video whose read did not keep it. */
 	kind: ('video' | 'photo') | null;
+	/** What the creator wrote under the video, its hashtags included. Null when there is none. */
 	caption: string | null;
+	/** A photo post's title. Null on a video. */
 	title: string | null;
+	/** When it was posted, in UTC. Null when the read does not say. */
 	posted_at: string | null;
+	/** The two-letter code of the country the video was made in, as TikTok says it, such as US. It is not where the creator lives. Only the video's own read states it, so it is null in every list of videos. */
+	country: string | null;
+	/** The caption's language as TikTok detects it. See spoken_language for the language heard in the video. Null when TikTok names none. */
 	language: string | null;
+	/** The language spoken in the video, such as en, as TikTok's captions hear it. Null when TikTok made no captions for the video. */
+	spoken_language: string | null;
+	/** The text the creator put on the video with TikTok's text tool. Text that is part of the picture itself is not here. Null when the read does not say, such as a video stored before December 2026. */
+	on_screen_text: Array<string> | null;
+	/** The hashtags, lowercased and without #. */
 	hashtags: Array<string>;
+	/** The hashtags TikTok lists on the video, each with its id. hashtags can name more, because it also reads the caption. Empty when TikTok lists none, and null when the read does not say and on a stored video. */
+	hashtag_details: Array<TikTokVideoHashtag> | null;
+	/** The accounts the caption @mentions. */
 	mentions: Array<TikTokMention>;
+	/** How many times it was played. Null when the read does not say. */
 	plays: number | null;
+	/** How many likes it has. Null when the read does not say. */
 	likes: number | null;
+	/** How many comments it has. Null when the read does not say. */
 	comments: number | null;
+	/** How many times it was shared. Null when the read does not say. */
 	shares: number | null;
+	/** How many people saved it to their Favorites. Null when the read does not say. */
 	saves: number | null;
+	/** The counts above that TikTok sent rounded, such as 2400000. */
 	rounded_counts: Array<'plays' | 'likes' | 'comments' | 'shares'>;
+	/** The length in seconds. Null on a photo post. */
 	duration: number | null;
+	/** Pixels across the video, or a photo post's cover. Null when TikTok sends none. */
 	width: number | null;
+	/** Pixels down the video, or a photo post's cover. Null when TikTok sends none. */
 	height: number | null;
+	/** The quality of the video file, such as 720p. Null on a photo post. */
 	quality: string | null;
+	/** The still image shown before it plays, at an address that expires. Null when TikTok sends none. */
 	cover_url: string | null;
+	/** TikTok's own description of the cover image. Null when TikTok sends none. */
 	cover_alt_text: string | null;
+	/** The moving image shown before it plays, at an address that expires. Null on a photo post and a stored video. */
+	animated_cover_url: string | null;
+	/** Our link to the video's mp4, which opens with no key or cookie and stops 7 to 8 days after the read. Null on a photo post, a stored video, and a video TikTok sends no file for, as on videos that sell a TikTok Shop product. */
 	play_url: string | null;
-	photos: Array<TikTokPhoto>;
-	caption_languages: Array<string>;
+	/** The codec, bitrate, size and pixels of the video's file in each quality TikTok sends. play_url opens the video. Empty on a photo post, and null on a stored video. */
+	qualities: Array<TikTokVideoQuality> | null;
+	/** The links TikTok shows over the caption, such as to an effect. Empty when the video has none, and null on a stored video. */
+	links: Array<TikTokVideoLink> | null;
+	/** The TikTok Shop products tagged on it, which a video search and the video's own page can name. Null when the read names none, which does not say the video has none. */
+	products: Array<TikTokVideoProduct> | null;
+	/** The warnings TikTok shows on the video, such as that its actions are done by professionals. Null when the read names none, and on a stored video. */
+	warnings: Array<string> | null;
+	/** The searches TikTok suggests beside the video. Empty when it suggests none, and null on a list and a stored video, which leave them out. */
+	suggested_searches: Array<string> | null;
+	/** A photo post's images in order. Empty on a video, and null on a stored photo post, because TikTok's signed addresses expire. */
+	photos: Array<TikTokPhoto> | null;
+	/** The languages of TikTok's own caption tracks, whose text a transcript read answers. Empty when TikTok made none, and null when the read does not say. */
+	caption_languages: Array<string> | null;
+	/** The song or original sound it plays. Null when TikTok names none. */
 	sound: TikTokSound | null;
+	/** TikTok marks the video as muted, most often one whose sound it no longer gives a file of. The video file can still have its sound, and TikTok does not say whether it or the creator set the mark. Null when the read does not say and on a stored video. */
+	is_muted: boolean | null;
+	/** The place the creator tagged. Null on a video with no place. */
 	place: TikTokPlace | null;
+	/** The id of the creator's playlist it is in. Null when it is in none. */
 	series_id: string | null;
-	labels: Array<string>;
-	effects: Array<string>;
+	/** TikTok's content categories for the video, such as Beauty & Care. The video's own read and the video search name them on most videos. Null when the read names none, as in a creator's, hashtag's or sound's list. */
+	labels: Array<string> | null;
+	/** The badges TikTok puts on the video in search results, such as Top liked. A badge belongs to that search, while labels are the video's own categories. Null when the read names none, as every read but a search does, and on a stored video. */
+	search_badges: Array<string> | null;
+	/** The names of the effects used in the video. Empty when it uses none. Only a read of the video itself says, so it is null in a list of videos and on a stored video. */
+	effects: Array<string> | null;
+	/** The effects used in the video, each with its id. Empty when it uses none. Only a read of the video itself says, so it is null in a list of videos and on a stored video. */
+	effect_details: Array<TikTokVideoEffect> | null;
+	/** TikTok's ad flag: the video is set up to run as an ad, as most of a brand's own videos are. It does not mean a paid partnership, which is is_paid_partnership. Null when the read does not say. */
 	is_ad: boolean | null;
+	/** The video carries TikTok's Paid partnership label, which a creator turns on for a video a brand paid for. Null when the read does not say, such as a video search saved before December 2026. */
+	is_paid_partnership: boolean | null;
+	/** The partner brand TikTok names on a paid partnership, such as Adobe. Mostly null, also when a brand paid: TikTok names it on about 1 paid video in 10, only in a list of videos and only to a visitor from Brazil, and our reads leave from any country. The video's own read rarely names it. */
+	partner_brand: string | null;
+	/** The TikTok handle of the partner brand on a paid partnership, such as adobe. Nearly always null, also when a brand paid: TikTok names it on fewer than 1 paid video in 200, and we have seen it only in a list of videos. Such a video can have no partner_brand. */
+	partner_brand_handle: string | null;
+	/** The video links a TikTok Shop product. Null when the read does not say. */
 	is_shop_video: boolean | null;
+	/** The video is marked as AI-generated, by its creator or by TikTok. Null when the read does not say. */
+	has_ai_label: boolean | null;
+	/** TikTok's code of the AI-generated label on the video, 1 or 2. Null when it has none. TikTok does not publish what tells 1 from 2, so has_ai_label is the plain answer. */
 	ai_label: number | null;
+	/** Pinned on the creator's profile. Only the creator's own video list says, so it is null elsewhere, and on a stored video whose creator's list no read has marked yet. */
 	is_pinned: boolean | null;
+	/** Other accounts may duet it. Null when the read does not say. */
 	duet_allowed: boolean | null;
+	/** The id of the video this one is a duet of. Null when TikTok names none, and on a stored video. */
+	duet_of_video_id: string | null;
+	/** Other accounts may stitch it. Null when the read does not say. */
 	stitch_allowed: boolean | null;
+	/** The creator. Null only when the post names no author handle. */
 	author: TikTokVideoAuthor | null;
 };
 
@@ -1770,45 +9638,156 @@ export type TikTokVideo = {
  * which it rounds (163000000).
  */
 export type TikTokVideoAuthor = {
+	/**
+	 * The account's numeric id, sent as text. It stays the same when the handle changes. Null when
+	 * the read names the account by its handle alone.
+	 */
 	id: string | null;
+	/** The account's handle, in lower case and without @. */
 	username: string;
+	/**
+	 * TikTok's long id of the account (secUid), which stays the same when the handle changes. Null
+	 * when the read names the account by its handle alone.
+	 */
 	sec_uid: string | null;
+	/** The name shown on the profile, which is not the handle. Null when TikTok sends none. */
 	name: string | null;
+	/** The bio. Null when the account has none or the read left it out. */
 	bio: string | null;
+	/**
+	 * The profile picture. A live read answers TikTok's signed address, which expires. Null when
+	 * TikTok sends none.
+	 */
 	avatar_url: string | null;
+	/** The account has TikTok's verified badge. Null when the read does not say. */
 	is_verified: boolean | null;
+	/**
+	 * TikTok's label on an account a government runs, such as "Russia state-controlled media". Null
+	 * when the account has none or the read does not say.
+	 */
+	state_media_label: string | null;
+	/** The account is private. Null when no read said. */
 	is_private: boolean | null;
+	/** How many accounts follow it. Null when the read does not say. */
 	followers: number | null;
+	/** How many accounts it follows. Null when the read does not say. */
 	following: number | null;
+	/** How many likes its videos got in all. Null when the read does not say. */
 	likes: number | null;
+	/** How many videos it has. Null when the read does not say. */
 	videos: number | null;
-	rounded_counts: Array<'followers' | 'following' | 'likes'>;
+	/**
+	 * The counts above that TikTok sent rounded, such as 162900000. TikTok rounds a creator's
+	 * counts beside a video from 10,000 up. Empty when each is the full number.
+	 */
+	rounded_counts: Array<'followers' | 'likes'>;
+};
+
+/** One effect of a video, with its id. */
+export type TikTokVideoEffect = {
+	/**
+	 * The effect's numeric id, sent as text, which the effect read takes. Null when TikTok sends
+	 * none.
+	 */
+	id: string | null;
+	/** The effect's name, as `effects` names it. */
+	name: string;
+};
+
+/** One hashtag of a video, with its id. */
+export type TikTokVideoHashtag = {
+	/**
+	 * The hashtag's numeric id, sent as text, which the hashtag read answers as its `id`. That read
+	 * takes the name, and an id sent to it opens the hashtag named by those digits. Null when TikTok
+	 * sends none.
+	 */
+	id: string | null;
+	/** The hashtag, lowercased and without #, as `hashtags` names it. */
+	name: string;
+};
+
+/**
+ * A link TikTok shows over a video's caption, such as to the effect or editor it was made
+ * with.
+ */
+export type TikTokVideoLink = {
+	/** What it opens: an effect, or CapCut, a video editor. Null for any other kind. */
+	type: ('effect' | 'capcut') | null;
+	/** The link's words, such as Green Screen. Null when TikTok sends none. */
+	title: string | null;
+	/** The address it opens. */
+	url: string;
+};
+
+/** A TikTok Shop product tagged on a video. */
+export type TikTokVideoProduct = {
+	/** TikTok Shop's id of the product, sent as text. */
+	product_id: string;
+	/** The product's name. Null when TikTok sends none. */
+	title: string | null;
+	/** The product's picture, at an address that expires. Null when TikTok sends none. */
+	cover_url: string | null;
+	/** TikTok Shop's id of the seller, sent as text. Null when TikTok sends none. */
+	seller_id: string | null;
+	/** The currency the product sells in, such as EUR. TikTok sends no price here. Null when TikTok sends none. */
+	currency: string | null;
+};
+
+/** One file of a video, in one quality. */
+export type TikTokVideoQuality = {
+	/** TikTok's name of the quality, such as normal_720_0. Null when TikTok sends none. */
+	quality: string | null;
+	/** How the file is encoded, such as h264 or h265_hvc1. Null when TikTok sends none. */
+	codec: string | null;
+	/** Bits a second. Null when TikTok sends none. */
+	bitrate: number | null;
+	/** Frames a second. Null when TikTok sends none. */
+	fps: number | null;
+	/** Pixels across. Null when TikTok sends none. */
+	width: number | null;
+	/** Pixels down. Null when TikTok sends none. */
+	height: number | null;
+	/** The file's size. Null when TikTok sends none. */
+	size_bytes: number | null;
 };
 
 /** The crawl job that reads the rest of a list part. Poll `status_url`, then read `results_url`. */
 export type V2Job = {
+	/** The id of the job. */
 	id: string;
+	/** How far the job is, such as `running`. */
 	status: string;
+	/** Where to check the job, which is free. */
 	status_url: string;
+	/** Where to read the job's items. */
 	results_url: string;
 };
 
+/** What the call cost and where its answer came from. */
 export type V2Meta = {
 	/** Total charged for every read of the call, exact to the micro-dollar: 4 decimals, or 5 to 6 when a per-item charge needs them. */
 	cost: string;
 	/** Remaining balance after the call. */
 	balance?: string;
+	/** The id of this request, also in the `X-Request-Id` header. Quote it when you ask us about a call. */
 	request_id: string;
 	/** True when every part came from saved data; each part says its own in `parts[].cached`. */
 	cached: boolean;
+	/** The fields we could not read this time, so each is null or empty for that reason and not because the post has none. A later call can answer them. In an answer of several parts each name starts with its part, such as `posts.shares`. Left out when nothing is missing. */
+	fields_not_read?: Array<string>;
 	/** One entry per read, with the operation it ran, its status, cost and request id. */
 	parts: Array<{
+		/** The part this entry is about, as `include` names it. */
 		part: string;
 		/** True when the answer came from saved data, false when it was read live. */
 		cached?: boolean;
+		/** The read behind the part, as your usage names it. */
 		operation: string;
+		/** The HTTP status the read answered. */
 		status: number;
+		/** What the part cost, which `meta.cost` includes. */
 		cost: string;
+		/** The id of the part's own read. */
 		request_id?: string;
 		/** `live` when the network was read for this call, `db` when the part answers saved data. */
 		source?: string;
@@ -1826,9 +9805,24 @@ export type V2Meta = {
 		stored_at?: string;
 		/** On an account part that answered a stored record because its live read could not finish, such as `{ "status": 504, "code": "deadline_exceeded" }`. The part is billed as a saved read. */
 		live_error?: {
+			/** The HTTP status the live read answered. */
 			status?: number;
+			/** The error code of the live read. */
 			code?: string;
 		};
+		/** On a part sent with a count of rows to open, such as `highlights:3`: the ids of the rows it opened, each billed at its own read’s price. */
+		opened?: Array<string>;
+		/** On such a part: each row whose own read failed, with why. It is not billed. */
+		unopened?: Array<{
+			/** The id of the row, as the part’s data names it. */
+			id?: string;
+			/** The HTTP status of the row’s own read, and absent when it named none. */
+			status?: number;
+			/** The error code of the row’s own read, and absent when it named none. */
+			code?: string;
+		}>;
+		/** On the ads and ads_count parts of a Meta Ads advertiser: the country whose ads were read, as a two-letter code, or `ALL` for every country. `US` when the call names none, so a list that stopped at `end` holds every ad shown there and none shown only elsewhere. */
+		country?: string;
 		/** Present and true on a part read with `:raw`, whose `data` is the platform’s own answer. */
 		raw?: boolean;
 		/** On a list part: the distinct items it answered, each once even when the platform repeated it. Null on a part that reads one object, such as `account`. */
@@ -1836,140 +9830,1001 @@ export type V2Meta = {
 		/** On a list part: the items the call asked for, its count or the default; `items` below it means the list came back short. */
 		asked?: number;
 		/** Why a part stopped, or null on a part that read its one object, such as `account`. On a list part, `count` read the count, `end` the list ended, `since` reached the part’s `<part>_since` date, `size` one more read would pass the 3 MB an answer holds, `blocked` the platform refused a later page, `time` the call’s wait ran out, `private` the account hides this list, so it answers no items and costs nothing, and `not_cached` a `cached=cache_only` read ran out of saved pages. After any of these but `count`, `end`, `since` and `private`, send `next_cursor` as `cursor` to read on; after `not_cached`, call without `cached=cache_only` to read it live. A part of any kind whose data is null with `time` was not reached before the call’s wait ran out; it costs nothing, so call again for it. */
-		stopped?: ('count' | 'end' | 'since' | 'size' | 'blocked' | 'time' | 'private' | 'not_cached' | 'limit') | null;
+		stopped?:
+			| (
+					| 'count'
+					| 'end'
+					| 'since'
+					| 'size'
+					| 'blocked'
+					| 'time'
+					| 'private'
+					| 'not_cached'
+					| 'limit'
+					| 'tagged_tab_empty'
+			  )
+			| null;
 		job?: V2Job;
 	}>;
 };
 
 export type V2PartError = {
+	/** The part that failed, as `include` names it. */
 	part: string;
+	/** The HTTP status its read answered. */
 	status: number;
+	/** The error code of the failure. */
 	code: string;
+	/** What went wrong, in words. */
 	message: string;
+	/** The id of the part's own read. */
 	request_id?: string;
 	/** Seconds to wait before you ask for this part again, when its read named a wait. */
 	retry_after?: number;
+	/** The caption tracks the video has, sent only with `no_captions`. */
+	captions?: Array<Record<string, unknown>>;
+	/** The carousel post to read instead, sent only when the link named one of its slides. */
+	shortcode?: string;
+};
+
+/** The badge X shows beside an account's name for the organisation it belongs to. */
+export type XAffiliation = {
+	/** The organisation's name, such as "Acme" or "The Office of Rosalind Pryce". */
+	label: string;
+	/** The organisation's handle, such as "Square"; null when the badge links nowhere. */
+	handle: string | null;
+	/** The organisation's small logo; null when X sent none. */
+	badge_url: string | null;
+};
+
+/** A long article published on X, which the post links. */
+export type XArticle = {
+	/** The article's title; null when X sends none. */
+	title: string | null;
+	/** Its cover picture; null when it has none. */
+	cover_url: string | null;
+	/** The whole text on a read of the post itself, else its first lines; null when X sends neither. */
+	text: string | null;
+	/** When it was first published, in UTC; null in lists, where X leaves it out. */
+	published_at: string | null;
+	/** When its author last changed it, in UTC; null in lists, where X leaves it out. */
+	updated_at: string | null;
+	/** The pictures inside it at full size, without the cover; null in lists, where X leaves them out. */
+	media_urls: Array<string> | null;
+	/** The article piece by piece, with its headings, lists, quotes, pictures and code in reading order; null in lists, where X leaves them out. */
+	blocks: Array<XArticleBlock> | null;
+};
+
+/** One piece of an article, in reading order. */
+export type XArticleBlock = {
+	/** What it is. `heading` and `subheading` are X's two sizes, `post` a post shown inside the article, `code` a code box and `divider` a line; `other` is a kind X added that we do not name yet. */
+	type:
+		| 'paragraph'
+		| 'heading'
+		| 'subheading'
+		| 'quote'
+		| 'list_item'
+		| 'numbered_item'
+		| 'media'
+		| 'code'
+		| 'post'
+		| 'divider'
+		| 'other';
+	/** Its words, the Markdown of a code box or the caption of a picture; null for a picture without one, a post and a divider. */
+	text: string | null;
+	/** The links in its words. */
+	links: Array<XTextLink>;
+	/** The pictures it shows, at full size, and a video's still; empty for every other kind. */
+	media_urls: Array<string>;
+	/** The id of the post it shows; null for other kinds. */
+	tweet_id: string | null;
+};
+
+/** The account that wrote a post, as the post carries it. */
+export type XAuthor = {
+	/** The account's numeric id. */
+	id: string;
+	/** The handle after @. */
+	username: string;
+	/** The display name; null when it is empty. */
+	name: string | null;
+	/** The account's x.com page. */
+	url: string;
+	/** The 400 px profile picture; null when X sends none. */
+	avatar_url: string | null;
+	/** How X draws it: "Circle", "Square" for an organisation, or "Hexagon"; null where X leaves it out. */
+	avatar_shape: string | null;
+	/** Any check: blue, gold or grey; null where X leaves out a blue one. */
+	is_verified: boolean | null;
+	/** Which check it is: blue, business (gold) or government (grey); null when it has no check or X leaves the check out. */
+	verified_type: ('blue' | 'business' | 'government') | null;
+	/** The account says it is a parody, commentary or fan account; null when it says none of these or X leaves it out. */
+	parody_label: ('parody' | 'commentary' | 'fan') | null;
+	/** How many accounts follow it; null where X leaves it out. */
+	followers: number | null;
+};
+
+/** The preview X draws under a tweet's text, of a link or a poll. */
+export type XCard = {
+	/**
+	 * X's name for the card, such as "summary_large_image" for a link or "poll2choice_text_only"
+	 * for a poll.
+	 */
+	kind: string;
+	/** Where the card leads; null for a poll. */
+	url: string | null;
+	/** The page's title as the card shows it; null when the card has none, as on a poll. */
+	title: string | null;
+	/** The page's description as the card shows it; null when the card has none. */
+	description: string | null;
+	/** The site, such as "vercel.com"; null when the card names none. */
+	domain: string | null;
+	/** The preview picture; null when the card has none. */
+	image_url: string | null;
+};
+
+export type XCommunityRef = {
+	/** The community's id. */
+	id: string;
+	/** Its name; null where X leaves it out. */
+	name: string | null;
+};
+
+/** A post as another post carries it: the one it quotes or reposts. */
+export type XInnerPost = {
+	/** The post's numeric id. */
+	id: string;
+	/** The post's x.com page. */
+	url: string;
+	/** The whole text, a long post's too, with each t.co link replaced by where it goes and the link of its own media left out; null when it has none. */
+	text: string | null;
+	/** The post is longer than 280 characters. */
+	is_long_post: boolean;
+	/** When it was posted, in UTC; null where X leaves it out. */
+	posted_at: string | null;
+	/** X's guess of the language, such as "en"; "zxx" for no text; null where X leaves it out. */
+	language: string | null;
+	/** The account that wrote it; null where X leaves it out. */
+	author: XAuthor | null;
+	/** Its replies; null where X leaves it out. */
+	replies: number | null;
+	/** Its reposts, quotes left out; null where X leaves it out. */
+	reposts: number | null;
+	/** The posts that quote it; null where X leaves it out. */
+	quotes: number | null;
+	/** Its likes; null where X leaves it out. */
+	likes: number | null;
+	/** How many readers bookmarked it; null where X leaves it out. */
+	bookmarks: number | null;
+	/** Null for a post from before December 2022, whose views X never counted. */
+	views: number | null;
+	/** The hashtags in its text, without #. */
+	hashtags: Array<string>;
+	/** The stock and coin tickers in its text, such as TSLA, without $. */
+	cashtags: Array<string>;
+	/** The accounts its text names. */
+	mentions: Array<XPostMention>;
+	/** The links in its text. */
+	links: Array<XTextLink>;
+	/** Its photos, videos and GIFs. */
+	media: Array<XPostMedia>;
+	/** The accounts tagged in its photos; null where X leaves tags out, as in lists and searches. */
+	tagged: Array<XPostMention> | null;
+	/** The preview of the link it shares; null when it has none. */
+	card: XCard | null;
+	/** The poll it holds; null when it holds none. */
+	poll: XPoll | null;
+	/** The X article it links; null when it links none. */
+	article: XArticle | null;
+	/** The note readers added under the post; null when it has none. */
+	community_note: string | null;
+	/** The community it was posted in; null when it was posted in none. */
+	community: XCommunityRef | null;
+	/** The place it was tagged with; null when it has no tag. */
+	place: XPlace | null;
+	/** The app it was posted from, such as "Twitter Web App", on the few posts X says it for; null elsewhere. */
+	source: string | null;
+	/** It is the post pinned on this account's profile. */
+	is_pinned: boolean;
+	/** Its author changed it after posting; null where X leaves it out. */
+	is_edited: boolean | null;
+	/** Its author or X marked its media as sensitive; null where X leaves it out. */
+	possibly_sensitive: boolean | null;
+	/** The warning X draws over its media, such as "Content Warning: Graphic Content"; null when it draws none. */
+	content_warning: string | null;
+	/** X labels it as made with AI, from its author's word or the file's own mark; null when X says nothing of it, as on most posts. */
+	is_ai_labeled: boolean | null;
+	/** Its author marked it as a paid promotion; null when X says nothing of it, as on most posts. */
+	is_paid_promotion: boolean | null;
+	/** Who may reply: everyone, the accounts its author follows (following), the ones it names (mentioned), accounts with a check (verified) or the author's paying subscribers. The accounts it names may always reply. Null where X leaves it out, as in replies, searches and most people's newest posts. */
+	reply_policy: ('everyone' | 'following' | 'mentioned' | 'verified' | 'subscribers') | null;
+	/** The id of the post that opened the conversation, where X gives it; null elsewhere. */
+	conversation_id: string | null;
+	/** The post it answers; null when it is no reply. */
+	reply_to: XPostReplyTo | null;
+	/** The id of the post it quotes, also when X does not show that post; null when it quotes none. */
+	quoted_tweet_id: string | null;
+};
+
+/** One file X serves of a video or GIF. */
+export type XMediaVariant = {
+	/** The file. */
+	url: string;
+	/** Its bits per second, 0 for a GIF; null for the m3u8 playlist, which holds every size. */
+	bitrate: number | null;
+	/** "video/mp4", or "application/x-mpegURL" for the playlist; null when X names none. */
+	content_type: string | null;
+};
+
+/** The place a post was tagged with. */
+export type XPlace = {
+	/** X's id of the place; null where X leaves it out. */
+	id: string | null;
+	/** Such as "London, England"; null where X leaves it out. */
+	name: string | null;
+	/** The country's name; null where X leaves it out. */
+	country: string | null;
+	/** The country's two-letter code; null where X leaves it out. */
+	country_code: string | null;
+};
+
+export type XPoll = {
+	/** The choices in order. */
+	options: Array<XPollOption>;
+	/** When the poll closes or closed, in UTC; null where X leaves it out. */
+	ends_at: string | null;
+};
+
+export type XPollOption = {
+	/** The choice's words. */
+	label: string;
+	/** The votes it holds; null where X leaves it out. */
+	votes: number | null;
+};
+
+/** One post. A repost's `text` is the reposted post's. */
+export type XPost = {
+	/** The post's numeric id. */
+	id: string;
+	/** The post's x.com page. */
+	url: string;
+	/** The whole text, a long post's too, with each t.co link replaced by where it goes and the link of its own media left out; null when it has none. */
+	text: string | null;
+	/** The post is longer than 280 characters. */
+	is_long_post: boolean;
+	/** When it was posted, in UTC; null where X leaves it out. */
+	posted_at: string | null;
+	/** X's guess of the language, such as "en"; "zxx" for no text; null where X leaves it out. */
+	language: string | null;
+	/** The account that wrote it; null where X leaves it out. */
+	author: XAuthor | null;
+	/** Its replies; null where X leaves it out. */
+	replies: number | null;
+	/** Its reposts, quotes left out; null where X leaves it out. */
+	reposts: number | null;
+	/** The posts that quote it; null where X leaves it out. */
+	quotes: number | null;
+	/** Its likes; null where X leaves it out. */
+	likes: number | null;
+	/** How many readers bookmarked it; null where X leaves it out. */
+	bookmarks: number | null;
+	/** Null for a post from before December 2022, whose views X never counted. */
+	views: number | null;
+	/** The hashtags in its text, without #. */
+	hashtags: Array<string>;
+	/** The stock and coin tickers in its text, such as TSLA, without $. */
+	cashtags: Array<string>;
+	/** The accounts its text names. */
+	mentions: Array<XPostMention>;
+	/** The links in its text. */
+	links: Array<XTextLink>;
+	/** Its photos, videos and GIFs. */
+	media: Array<XPostMedia>;
+	/** The accounts tagged in its photos; null where X leaves tags out, as in lists and searches. */
+	tagged: Array<XPostMention> | null;
+	/** The preview of the link it shares; null when it has none. */
+	card: XCard | null;
+	/** The poll it holds; null when it holds none. */
+	poll: XPoll | null;
+	/** The X article it links; null when it links none. */
+	article: XArticle | null;
+	/** The note readers added under the post; null when it has none. */
+	community_note: string | null;
+	/** The community it was posted in; null when it was posted in none. */
+	community: XCommunityRef | null;
+	/** The place it was tagged with; null when it has no tag. */
+	place: XPlace | null;
+	/** The app it was posted from, such as "Twitter Web App", on the few posts X says it for; null elsewhere. */
+	source: string | null;
+	/** It is the post pinned on this account's profile. */
+	is_pinned: boolean;
+	/** Its author changed it after posting; null where X leaves it out. */
+	is_edited: boolean | null;
+	/** Its author or X marked its media as sensitive; null where X leaves it out. */
+	possibly_sensitive: boolean | null;
+	/** The warning X draws over its media, such as "Content Warning: Graphic Content"; null when it draws none. */
+	content_warning: string | null;
+	/** X labels it as made with AI, from its author's word or the file's own mark; null when X says nothing of it, as on most posts. */
+	is_ai_labeled: boolean | null;
+	/** Its author marked it as a paid promotion; null when X says nothing of it, as on most posts. */
+	is_paid_promotion: boolean | null;
+	/** Who may reply: everyone, the accounts its author follows (following), the ones it names (mentioned), accounts with a check (verified) or the author's paying subscribers. The accounts it names may always reply. Null where X leaves it out, as in replies, searches and most people's newest posts. */
+	reply_policy: ('everyone' | 'following' | 'mentioned' | 'verified' | 'subscribers') | null;
+	/** The id of the post that opened the conversation, where X gives it; null elsewhere. */
+	conversation_id: string | null;
+	/** The post it answers; null when it is no reply. */
+	reply_to: XPostReplyTo | null;
+	/** The id of the post it quotes, also when X does not show that post; null when it quotes none. */
+	quoted_tweet_id: string | null;
+	/** The post it quotes, or on a repost the one the reposted post quotes; null when there is none or X does not show that post, such as one of a protected account. */
+	quoted_tweet: XInnerPost | null;
+	/** Set when this is a repost: the post that was reposted; null otherwise. */
+	reposted_tweet: XInnerPost | null;
+};
+
+/** A photo, video or GIF of a post. */
+export type XPostMedia = {
+	/** Photo, video or animated_gif. */
+	type: 'photo' | 'video' | 'animated_gif';
+	/** A photo's image, or the highest-bitrate mp4 of a video or GIF; null when X sends no file. */
+	url: string | null;
+	/** The still X shows before a video or GIF plays; null for a photo. */
+	poster_url: string | null;
+	/** The width X states, in pixels; null where X states none. */
+	width: number | null;
+	/** The height X states, in pixels; null where X states none. */
+	height: number | null;
+	/** A video's length; null for a photo or a GIF. */
+	duration_seconds: number | null;
+	/** The description its author wrote for people who cannot see it; null when the author wrote none. */
+	alt_text: string | null;
+	/** A video's own views, where X gives them; null elsewhere. */
+	views: number | null;
+	/** The title a publisher gave a video; null for one with no title and a photo. */
+	title: string | null;
+	/** What the publisher wrote under that title; null when it wrote nothing. */
+	description: string | null;
+	/** Where the "Visit site" or "Watch now" button on a video leads; null when it has none. */
+	link_url: string | null;
+	/** The id of the post the file was first posted in, when this post reuses it; null for a file of its own. */
+	source_tweet_id: string | null;
+	/** Every size X serves of a video or GIF, in X's order; empty for a photo. */
+	variants: Array<XMediaVariant>;
+};
+
+/** An account a post names with @. */
+export type XPostMention = {
+	/** The account's numeric id. */
+	id: string;
+	/** Its handle. */
+	username: string;
+	/** Null on a reply or a profile's newest posts, where X leaves it out. */
+	name: string | null;
+};
+
+/** The post a reply answers and its author. */
+export type XPostReplyTo = {
+	/** The id of the post it answers. */
+	tweet_id: string;
+	/** The numeric id of that post's author; null where X leaves it out. */
+	user_id: string | null;
+	/** That author's handle; null where X leaves it out. */
+	username: string | null;
+};
+
+/** A reply under a post. */
+export type XReply = {
+	/** The post's numeric id. */
+	id: string;
+	/** The post's x.com page. */
+	url: string;
+	/** The whole text, a long post's too, with each t.co link replaced by where it goes and the link of its own media left out; null when it has none. */
+	text: string | null;
+	/** The post is longer than 280 characters. */
+	is_long_post: boolean;
+	/** When it was posted, in UTC; null where X leaves it out. */
+	posted_at: string | null;
+	/** X's guess of the language, such as "en"; "zxx" for no text; null where X leaves it out. */
+	language: string | null;
+	/** The account that wrote it; null where X leaves it out. */
+	author: XAuthor | null;
+	/** Its replies; null where X leaves it out. */
+	replies: number | null;
+	/** Its reposts, quotes left out; null where X leaves it out. */
+	reposts: number | null;
+	/** The posts that quote it; null where X leaves it out. */
+	quotes: number | null;
+	/** Its likes; null where X leaves it out. */
+	likes: number | null;
+	/** How many readers bookmarked it; null where X leaves it out. */
+	bookmarks: number | null;
+	/** Null for a post from before December 2022, whose views X never counted. */
+	views: number | null;
+	/** The hashtags in its text, without #. */
+	hashtags: Array<string>;
+	/** The stock and coin tickers in its text, such as TSLA, without $. */
+	cashtags: Array<string>;
+	/** The accounts its text names. */
+	mentions: Array<XPostMention>;
+	/** The links in its text. */
+	links: Array<XTextLink>;
+	/** Its photos, videos and GIFs. */
+	media: Array<XPostMedia>;
+	/** The accounts tagged in its photos; null where X leaves tags out, as in lists and searches. */
+	tagged: Array<XPostMention> | null;
+	/** The preview of the link it shares; null when it has none. */
+	card: XCard | null;
+	/** The poll it holds; null when it holds none. */
+	poll: XPoll | null;
+	/** The X article it links; null when it links none. */
+	article: XArticle | null;
+	/** The note readers added under the post; null when it has none. */
+	community_note: string | null;
+	/** The community it was posted in; null when it was posted in none. */
+	community: XCommunityRef | null;
+	/** The place it was tagged with; null when it has no tag. */
+	place: XPlace | null;
+	/** The app it was posted from, such as "Twitter Web App", on the few posts X says it for; null elsewhere. */
+	source: string | null;
+	/** It is the post pinned on this account's profile. */
+	is_pinned: boolean;
+	/** Its author changed it after posting; null where X leaves it out. */
+	is_edited: boolean | null;
+	/** Its author or X marked its media as sensitive; null where X leaves it out. */
+	possibly_sensitive: boolean | null;
+	/** The warning X draws over its media, such as "Content Warning: Graphic Content"; null when it draws none. */
+	content_warning: string | null;
+	/** X labels it as made with AI, from its author's word or the file's own mark; null when X says nothing of it, as on most posts. */
+	is_ai_labeled: boolean | null;
+	/** Its author marked it as a paid promotion; null when X says nothing of it, as on most posts. */
+	is_paid_promotion: boolean | null;
+	/** Who may reply: everyone, the accounts its author follows (following), the ones it names (mentioned), accounts with a check (verified) or the author's paying subscribers. The accounts it names may always reply. Null where X leaves it out, as in replies, searches and most people's newest posts. */
+	reply_policy: ('everyone' | 'following' | 'mentioned' | 'verified' | 'subscribers') | null;
+	/** The id of the post that opened the conversation, where X gives it; null elsewhere. */
+	conversation_id: string | null;
+	/** The post it answers; null when it is no reply. */
+	reply_to: XPostReplyTo | null;
+	/** The id of the post it quotes, also when X does not show that post; null when it quotes none. */
+	quoted_tweet_id: string | null;
+	/** The post it quotes, or on a repost the one the reposted post quotes; null when there is none or X does not show that post, such as one of a protected account. */
+	quoted_tweet: XInnerPost | null;
+	/** Set when this is a repost: the post that was reposted; null otherwise. */
+	reposted_tweet: XInnerPost | null;
+	/** The replies under this one that the same answer holds, in X's order. */
+	answers: Array<XPost>;
+};
+
+/** A link in an account's bio or a tweet's text. */
+export type XTextLink = {
+	/** Where the link goes. */
+	url: string;
+	/** The shortened address X prints; null when X prints none. */
+	display_url: string | null;
+};
+
+/** One place an account takes tips. */
+export type XTipHandle = {
+	/** The payment service or coin. */
+	service: 'bandcamp' | 'bitcoin' | 'cash_app' | 'ethereum' | 'gofundme' | 'patreon' | 'paypal' | 'venmo';
+	/** The account's name there, or its wallet address. */
+	handle: string;
+};
+
+/** The caption track of a post's video as text. */
+export type XTranscript = {
+	/** The post's numeric id. */
+	tweet_id: string;
+	/** The track's language, such as "en"; null when the track names none. */
+	language: string | null;
+	/** X made the captions itself from the sound; false for a file its author added; null when X does not say. */
+	is_auto_generated: boolean | null;
+	/** The WebVTT file X serves. */
+	caption_url: string;
+	/** The words of the captions, one caption a line. */
+	text: string;
+	/** Each caption with its times, in order; null in an older saved answer. */
+	segments: Array<XTranscriptSegment> | null;
+};
+
+/** One caption of a video. */
+export type XTranscriptSegment = {
+	/** When it starts, in seconds from the start of the video. */
+	start: number;
+	/** When it ends, in seconds from the start of the video. */
+	end: number;
+	/** The words said. */
+	text: string;
+};
+
+/** An account. */
+export type XUser = {
+	/** The account's numeric id, which stays when the handle changes. */
+	id: string;
+	/** The handle after @, such as "NASA". */
+	username: string;
+	/** The display name; null when it is empty. */
+	name: string | null;
+	/** The account's x.com page. */
+	url: string;
+	/** The bio with each t.co link replaced by where it goes; null when it is empty. */
+	bio: string | null;
+	/** The links in the bio. */
+	bio_links: Array<XTextLink>;
+	/** What the account wrote as its place, such as "Pale Blue Dot"; null when it wrote none. */
+	location: string | null;
+	/** The site the account links on its profile; null when it links none. */
+	website: string | null;
+	/** The 400 px profile picture; null when X sends none. */
+	avatar_url: string | null;
+	/** How X draws it: "Circle", "Square" for an organisation, or "Hexagon"; null where X leaves it out. */
+	avatar_shape: string | null;
+	/** The wide picture on top of the profile; null when it has none. */
+	banner_url: string | null;
+	/** Any check: blue, gold or grey; null in an account's similar accounts, where X leaves out a blue one. */
+	is_verified: boolean | null;
+	/** Which check it is: blue, business (gold) or government (grey); null when it has no check or X leaves the check out. */
+	verified_type: ('blue' | 'business' | 'government') | null;
+	/** The organisation whose badge X shows beside the name; null when it carries no badge. */
+	affiliation: XAffiliation | null;
+	/** The account says it is a parody, commentary or fan account; null when it says none of these or X leaves it out. */
+	parody_label: ('parody' | 'commentary' | 'fan') | null;
+	/** The account shows its posts only to followers it approved; null where X leaves it out. */
+	is_protected: boolean | null;
+	/** When the account was made, in UTC; null where X leaves it out. */
+	created_at: string | null;
+	/** How many accounts follow it; null where X leaves it out. */
+	followers: number | null;
+	/** How many accounts it follows; null where X leaves it out. */
+	following: number | null;
+	/** Every post, reposts and replies included; null where X leaves it out. */
+	posts: number | null;
+	/** Its posts that hold a photo or video; null where X leaves it out. */
+	media_count: number | null;
+	/** The posts it liked; null where X leaves it out. */
+	likes_count: number | null;
+	/** How many lists hold the account; null except in an account's similar accounts, where X gives it. */
+	listed_count: number | null;
+	/** The professional category, such as "Entrepreneur"; null when it set none. */
+	category: string | null;
+	/** The kind of professional account, "Creator" or "Business"; null when it is none or X leaves it out. */
+	professional_type: string | null;
+	/** The id of the post pinned on its profile; null when it pinned none. */
+	pinned_tweet_id: string | null;
+	/** The birth date the account shows, such as 1958-10-01, or 10-01 where it hides the year; null where it shows none and in lists. */
+	birth_date: string | null;
+	/** How many accounts carry this one's badge; null in lists and where X says none. */
+	affiliated_accounts: number | null;
+	/** How many creators it pays to subscribe to; null where X leaves it out, as in lists. */
+	subscriptions_count: number | null;
+	/** Why it has a check, in X's words, such as "This account is verified because it's an official organization on X."; null for an account with no check, and where X leaves it out, as in lists. */
+	verification_reason: string | null;
+	/** Since when it has a check, in UTC; null for an account with no check, for a date X made up as a joke, and where X leaves it out, as in lists. */
+	verified_since: string | null;
+	/** X checked an ID document of its owner; null where X leaves it out, as in lists. */
+	is_identity_verified: boolean | null;
+	/** The account says a program posts for it; null where X leaves labels out. */
+	is_automated: boolean | null;
+	/** The handle of the person who runs an automated account; null for every other account, and where X names nobody. */
+	automated_by: string | null;
+	/** Where the account takes tips, as it filled in on X, also while its tip button is off; empty when it named none, and null where X leaves it out, as in lists. */
+	tip_handles: Array<XTipHandle> | null;
 };
 
 /** A comment on a note, with the first replies Xiaohongshu shows under it. */
 export type XiaohongshuComment = {
+	/** Xiaohongshu's 24-character id of the comment, which the replies call takes as `comment_id`. */
 	id: string;
+	/**
+	 * The comment as written, with each sticker as a code such as [笑哭R]. Null when it is only a
+	 * picture.
+	 */
 	text: string | null;
+	/**
+	 * Xiaohongshu's own English translation. Null when it gave none, as for text of only emoji or
+	 * stickers.
+	 */
 	text_en: string | null;
+	/**
+	 * The language of the text as Xiaohongshu names it, such as zh_cn, or num_sp_ch when it is
+	 * only emoji, stickers or signs. Null when Xiaohongshu names none.
+	 */
 	language: string | null;
+	/** When the comment was posted, in UTC. Null when Xiaohongshu did not send it. */
 	posted_at: string | null;
+	/**
+	 * Where it was written, as Xiaohongshu shows it: a province of China or a country, such as 上海
+	 * (IP属地). Null when Xiaohongshu did not send it.
+	 */
+	ip_location: string | null;
+	/**
+	 * How many people liked the comment. Without a login Xiaohongshu shows a larger count only as
+	 * at least a number, so 10+ reads as 10. Null when it did not send it.
+	 */
 	likes: number | null;
+	/**
+	 * Old name of `rounded_counts`, kept for as long as /v2 is served. True when that list names
+	 * `likes`.
+	 */
 	likes_rounded: boolean;
+	/**
+	 * How many replies the comment has. Without a login Xiaohongshu shows a larger count only as
+	 * at least a number, so 10+ reads as 10. Null when it did not send it.
+	 */
 	replies: number | null;
+	/**
+	 * Old name of `rounded_counts`, kept for as long as /v2 is served. True when that list names
+	 * `replies`.
+	 */
 	replies_rounded: boolean;
+	/**
+	 * The counts of this comment that are not the full number, such as 10+ read as 10. An empty
+	 * list means both are full numbers.
+	 */
+	rounded_counts: Array<'likes' | 'replies'>;
+	/** The pictures attached to the comment. Empty when it has none. */
 	images: Array<XiaohongshuCommentImage>;
+	/** The recording of a voice comment. Null when it is written. */
+	voice: XiaohongshuCommentVoice | null;
+	/** The person who wrote the comment. Null when Xiaohongshu did not name one. */
 	author: XiaohongshuNoteAuthor | null;
+	/** The people the comment @-mentions. Empty when it names nobody. */
 	mentions: Array<XiaohongshuMention>;
+	/** Whether the note's own creator wrote the comment (作者). */
 	by_note_author: boolean;
+	/** Whether the note's creator pinned the comment to the top (置顶). */
 	is_pinned: boolean;
+	/**
+	 * The replies the note page shows under the comment, usually one. Empty when there are none.
+	 * The replies call reads more.
+	 */
 	first_replies: Array<XiaohongshuReply>;
 };
 
 /** A picture attached to a comment. */
 export type XiaohongshuCommentImage = {
+	/** Link to the picture. It expires, so save a copy if you need to keep it. */
 	url: string;
+	/**
+	 * Link to the picture as the person uploaded it, larger than `url`. Null when Xiaohongshu
+	 * named no file.
+	 */
+	original_url: string | null;
+	/** Width in pixels. Null when Xiaohongshu did not send it. */
 	width: number | null;
+	/** Height in pixels. Null when Xiaohongshu did not send it. */
 	height: number | null;
+};
+
+/** What a person said in a voice comment (语音评论). */
+export type XiaohongshuCommentVoice = {
+	/** Link to the sound file. It expires, so save a copy if you need to keep it. */
+	url: string;
+	/** How long it is, in seconds. Null when Xiaohongshu did not send it. */
+	duration_s: number | null;
+	/** The words in it, as Xiaohongshu heard them. Null when it heard none. */
+	text: string | null;
 };
 
 /** The cover of a feed or grid card. */
 export type XiaohongshuCover = {
+	/** Link to the cover image. It expires, so save a copy if you need to keep it. */
 	url: string;
+	/** Width in pixels. Null when Xiaohongshu did not send it. */
 	width: number | null;
+	/** Height in pixels. Null when Xiaohongshu did not send it. */
 	height: number | null;
 };
 
-/**
- * A creator (博主), read from their page or from our store. A logged-out reader sees a
- * follower or following count of 10 or more only as a floor, such as 1万+ answered as 10000, and
- * floor_counts names each count that is one, so the real count is at least that number.
- */
+/** A creator (博主), read live from their profile or from our saved data. */
 export type XiaohongshuCreator = {
+	/** Xiaohongshu's 24-character id of the creator, the last part of the profile link. */
 	user_id: string;
+	/**
+	 * The Xiaohongshu number (小红书号) shown on the profile, either digits or a name the creator
+	 * chose. Null on a saved creator whose profile was never read.
+	 */
 	red_id: string | null;
+	/** Link to the profile. */
 	url: string;
+	/** The name shown on the profile. Null when we do not know it. */
 	nickname: string | null;
+	/** The text the creator wrote about themselves. Null when there is none. */
 	bio: string | null;
+	/**
+	 * Xiaohongshu's own English translation of `bio`. Null when it made none or did not send it in
+	 * time, and on a saved creator.
+	 */
+	bio_en: string | null;
+	/** Link to the profile picture. Null when Xiaohongshu sent none. */
 	avatar_url: string | null;
+	/** The gender the profile shows. Null when it shows none. */
 	gender: ('male' | 'female') | null;
+	/**
+	 * The province or country Xiaohongshu shows on the profile (IP属地), such as 山东. Null when
+	 * it shows none.
+	 */
 	ip_location: string | null;
+	/** The place the creator set on the profile, such as 浙江杭州. Null when they set none. */
 	location: string | null;
+	/**
+	 * The kind of creator the profile names, such as 旅行博主 (travel blogger). Empty when it
+	 * names none. Null on a saved creator when we do not hold it.
+	 */
 	professions: Array<string> | null;
+	/**
+	 * The other tags on the profile, such as a zodiac sign. Empty when it shows none. Null on a
+	 * saved creator when we do not hold it.
+	 */
 	info_tags: Array<string> | null;
+	/**
+	 * The school the creator set on the profile. Null when they set none, and on a saved
+	 * creator.
+	 */
+	college: string | null;
+	/**
+	 * Whether Xiaohongshu verified the account officially (官方认证). Null when the read did not
+	 * say.
+	 */
 	is_verified: boolean | null;
+	/**
+	 * Xiaohongshu's number for the kind of official verification, such as 2 on a newspaper's
+	 * account. Null when the profile names none.
+	 */
 	official_verify_type: number | null;
+	/**
+	 * How many people follow the creator. Without a login Xiaohongshu shows any count of 10 or
+	 * more only as at least 10, 1,000 or 10,000, so 1万+ reads as 10000. Null when it is not known.
+	 */
 	followers: number | null;
+	/**
+	 * How many people the creator follows. Shown the same way as `followers`, so 10+ reads as 10.
+	 * Null when it is not known.
+	 */
 	following: number | null;
+	/**
+	 * The counts above that are not the full number, whether rounded such as 1.2万 or a lowest
+	 * value such as 1万+. An empty list means every count is the full number.
+	 */
 	rounded_counts: Array<'followers' | 'following'>;
+	/**
+	 * The counts in `rounded_counts` that are a lowest value, such as 1万+ or 10+, so the real
+	 * count is that number or more.
+	 */
 	floor_counts: Array<'followers' | 'following'>;
+	/**
+	 * Likes on all the creator's notes together (获赞), the full number. Null when it is not
+	 * known.
+	 */
 	likes_received: number | null;
+	/**
+	 * Saves of all the creator's notes together (收藏), the full number. Null when it is not
+	 * known.
+	 */
 	collects_received: number | null;
+	/** How many notes the creator has posted, the full number. Null when it is not known. */
 	notes_posted: number | null;
+	/**
+	 * Whether the creator lets others see the collections on the profile. Null when it is not
+	 * known.
+	 */
 	collections_public: boolean | null;
+	/**
+	 * The first notes on the profile, about 30, pinned ones first. They carry no id or link,
+	 * because Xiaohongshu leaves both out without a login. Empty when the profile shows no notes.
+	 * Null on a saved creator.
+	 */
 	recent_notes: Array<XiaohongshuProfileNote> | null;
+	/**
+	 * False on a saved creator we know only as the author of a note, so most fields are null.
+	 * Always true on a live read.
+	 */
 	from_creator_page: boolean;
+	/** When we first saved the creator, in UTC. Null on a live read. */
 	first_seen_at: string | null;
+	/** When we last saved the creator, in UTC. Null on a live read. */
 	last_seen_at: string | null;
 };
 
 /** One image of a note. */
 export type XiaohongshuImage = {
+	/** Link to the image. It expires, so save a copy if you need to keep it. */
 	url: string;
+	/**
+	 * Link to the image file as the creator uploaded it, which is a JPEG, HEIC, PNG or WebP file.
+	 * Null when Xiaohongshu named no file, and on some saved notes.
+	 */
+	original_url: string | null;
+	/**
+	 * Link to Xiaohongshu's own copy of the image with its words in English. It expires. Null when
+	 * Xiaohongshu made none, as for an image with no words, and on a saved note.
+	 */
+	url_en: string | null;
+	/** Width in pixels. Null when Xiaohongshu did not send it. */
 	width: number | null;
+	/** Height in pixels. Null when Xiaohongshu did not send it. */
 	height: number | null;
+	/** Link to the short clip of a live photo (实况照片). Null on a still image. */
 	live_photo_url: string | null;
 };
 
 /** A creator a note @-mentions. */
 export type XiaohongshuMention = {
+	/** Xiaohongshu's 24-character id of the mentioned person. */
 	user_id: string;
+	/** The mentioned person's name. Null when Xiaohongshu sent none. */
 	nickname: string | null;
 };
 
-/** One note (笔记), read from its page or from our store. */
+/** One note (笔记), read live or from our saved data. */
 export type XiaohongshuNote = {
-	id: string;
+	/**
+	 * Xiaohongshu's 24-character id of the note, the last part of its /explore/ link. Null on a
+	 * note asked for by its /browseSearch/item/ link.
+	 */
+	id: string | null;
+	/** Link to the note, which the note calls take as `url`. */
 	url: string;
+	/**
+	 * Link that opens the note without a login. Always null here, because Xiaohongshu sends it only
+	 * in the explore feed, whose call answers it.
+	 */
+	share_url: string | null;
+	/** `normal` is a note with images (图文), `video` a note with a video. */
 	type: 'normal' | 'video';
+	/** The note's title. Null when it has none. */
 	title: string | null;
+	/**
+	 * The text under the title as the creator wrote it. A topic reads #name[话题]# and a sticker
+	 * reads as a code such as [笑哭R]. Null when there is none, or when `is_partial` is true.
+	 */
 	text: string | null;
+	/** When the note was posted, in UTC. Null when `is_partial` is true. */
 	posted_at: string | null;
+	/**
+	 * When the note was last changed, in UTC. It can be earlier than `posted_at`. Null when
+	 * Xiaohongshu did not send it.
+	 */
 	updated_at: string | null;
+	/**
+	 * The province or country Xiaohongshu shows beside the date (IP属地), such as 江苏. Null when
+	 * Xiaohongshu sends none, as it does for most notes read without a login.
+	 */
 	ip_location: string | null;
+	/**
+	 * The place the creator tagged on the note. Null when Xiaohongshu names none, as on most
+	 * notes read without a login, and on a saved note.
+	 */
+	place: XiaohongshuPlace | null;
+	/**
+	 * How many people liked the note. Xiaohongshu rounds it from 10,000 up. Null when it is not
+	 * known.
+	 */
 	likes: number | null;
+	/**
+	 * How many people saved the note to a collection (收藏). Xiaohongshu rounds it from 10,000 up.
+	 * Null when it is not known, as when `is_partial` is true.
+	 */
 	collects: number | null;
+	/**
+	 * How many comments the note has. Xiaohongshu rounds it from 10,000 up. Null when it is not
+	 * known, as when `is_partial` is true.
+	 */
 	comments: number | null;
+	/**
+	 * How many times the note was shared. Xiaohongshu rounds it from 10,000 up. Null when it is
+	 * not known, as when `is_partial` is true.
+	 */
 	shares: number | null;
+	/**
+	 * The counts above that Xiaohongshu sent rounded, such as 6万 read as 60000. An empty list
+	 * means every count is the full number.
+	 */
 	rounded_counts: Array<'likes' | 'collects' | 'comments' | 'shares'>;
+	/**
+	 * The topics (话题) the note is tagged with. Empty when it has none. Null when `is_partial` is
+	 * true.
+	 */
 	topics: Array<XiaohongshuTopic> | null;
+	/**
+	 * The people the note @-mentions. Empty when it names nobody. Null when a saved note does not
+	 * hold them, as when `is_partial` is true.
+	 */
 	mentions: Array<XiaohongshuMention> | null;
+	/**
+	 * Link to the cover, which is the first image of an image note. It expires. Null when
+	 * Xiaohongshu sent none.
+	 */
 	cover_url: string | null;
+	/**
+	 * The images of an image note, in order. Empty on a video note, whose cover is `cover_url`.
+	 * Null when `is_partial` is true.
+	 */
 	images: Array<XiaohongshuImage> | null;
+	/** The video of a video note. Null on an image note, and when Xiaohongshu sent no video file. */
 	video: XiaohongshuVideo | null;
+	/** Xiaohongshu's own English translation. Null when it gave none. */
 	translation: XiaohongshuNoteTranslation | null;
+	/** The creator who posted the note. Null when Xiaohongshu did not name one. */
 	author: XiaohongshuNoteAuthor | null;
+	/**
+	 * What the creator declared about the note (作者声明), in Xiaohongshu's words, such as that it
+	 * holds AI-generated content (含ai生成内容). Null when the note shows none, and on a saved
+	 * note.
+	 */
+	author_statement: string | null;
+	/**
+	 * The notice Xiaohongshu itself put on the note, such as 可能含AI生成内容 (may hold
+	 * AI-generated content). Null when the note shows none, and on a saved note.
+	 */
+	platform_notice: string | null;
+	/**
+	 * True on a saved note we know only from its card in a feed, so it has a title, cover and
+	 * likes but no text, date or other counts. Always false on a live read.
+	 */
 	is_partial: boolean;
+	/** When we first saved the note, in UTC. Null on a live read. */
 	first_seen_at: string | null;
+	/** When we last saved the note, in UTC. Null on a live read. */
 	last_seen_at: string | null;
 };
 
 /** The creator a note or a feed card names: all Xiaohongshu gives about its author. */
 export type XiaohongshuNoteAuthor = {
-	user_id: string;
+	/**
+	 * Xiaohongshu's 24-character id of the person, the last part of their profile link. Null when
+	 * Xiaohongshu named the person but not their id, as on some comments.
+	 */
+	user_id: string | null;
+	/** The name shown on the profile. Null when Xiaohongshu sent none. */
 	nickname: string | null;
+	/**
+	 * The number or name under the nickname on the profile (小红书号). Null when Xiaohongshu did
+	 * not send it, as on a comment and on most notes.
+	 */
+	red_id: string | null;
+	/** Link to the profile picture. Null when Xiaohongshu sent none. */
 	avatar_url: string | null;
+	/**
+	 * Whether the person was live (直播) when we read the note. Null when Xiaohongshu did not say,
+	 * as on most notes, on every comment and on a saved note.
+	 */
+	is_live: boolean | null;
+	/**
+	 * Xiaohongshu's id of the person's live room, the last part of the room's link. Null when
+	 * `is_live` is null, and when Xiaohongshu named no room.
+	 */
+	live_room_id: string | null;
+	/**
+	 * When the person's broadcast started, in UTC. Null when `is_live` is null, and when
+	 * Xiaohongshu did not send it.
+	 */
+	live_started_at: string | null;
+	/**
+	 * Whether the person's live room sells products. Null when `is_live` is null, and when
+	 * Xiaohongshu did not say.
+	 */
+	live_has_products: boolean | null;
 };
 
 /** Xiaohongshu's own English translation of a note. */
 export type XiaohongshuNoteTranslation = {
+	/**
+	 * The language the note is written in, as Xiaohongshu names it, such as zh_cn. Null when it
+	 * names none.
+	 */
 	language: string | null;
+	/** The title in English. Null when Xiaohongshu translated only the text. */
 	title_en: string | null;
+	/** The text in English. Null when Xiaohongshu translated only the title. */
 	text_en: string | null;
+};
+
+/** The place a creator tagged on a note. */
+export type XiaohongshuPlace = {
+	/** Xiaohongshu's id of the place. Null when Xiaohongshu did not send it. */
+	id: string | null;
+	/** The place's name as Xiaohongshu shows it. */
+	name: string;
 };
 
 /**
@@ -1977,216 +10832,1624 @@ export type XiaohongshuNoteTranslation = {
  * leaves both out without a login.
  */
 export type XiaohongshuProfileNote = {
+	/** `normal` is a note with images (图文), `video` a note with a video. */
 	type: 'normal' | 'video';
+	/** The line under the cover, which is the note's title. Null when the card has none. */
 	display_title: string | null;
+	/**
+	 * Xiaohongshu's own English translation of `display_title`, cut at 40 characters. Null when it
+	 * gave none.
+	 */
 	display_title_en: string | null;
+	/**
+	 * How many people liked the note. Xiaohongshu rounds it from 10,000 up. Null when the card
+	 * shows none.
+	 */
 	likes: number | null;
+	/**
+	 * Names `likes` when Xiaohongshu sent it rounded, such as 1.1万 read as 11000. An empty list
+	 * means it is the full number.
+	 */
+	rounded_counts: Array<string>;
+	/**
+	 * Old name of `rounded_counts`, kept for as long as /v2 is served. True when that list names
+	 * `likes`.
+	 */
 	likes_rounded: boolean;
+	/** The image the profile shows for the note. Null when Xiaohongshu sent none. */
 	cover: XiaohongshuCover | null;
+	/** When the note was posted, in UTC. Null when Xiaohongshu did not send it. */
 	posted_at: string | null;
+	/** Whether the creator pinned the note to the top of the profile (置顶). */
 	is_pinned: boolean;
 };
 
 /** A reply Xiaohongshu shows under a comment. */
 export type XiaohongshuReply = {
+	/** Xiaohongshu's 24-character id of the reply. */
 	id: string;
+	/**
+	 * The reply as written, with each sticker as a code such as [笑哭R]. Null when it is only a
+	 * picture.
+	 */
 	text: string | null;
+	/**
+	 * Xiaohongshu's own English translation. Null when it gave none, as for text of only emoji or
+	 * stickers.
+	 */
 	text_en: string | null;
+	/**
+	 * The language of the text as Xiaohongshu names it, such as zh_cn, or num_sp_ch when it is
+	 * only emoji, stickers or signs. Null when Xiaohongshu names none.
+	 */
 	language: string | null;
+	/** When the reply was posted, in UTC. Null when Xiaohongshu did not send it. */
 	posted_at: string | null;
+	/**
+	 * Where it was written, as Xiaohongshu shows it: a province of China or a country, such as 上海
+	 * (IP属地). Null when Xiaohongshu did not send it.
+	 */
+	ip_location: string | null;
+	/**
+	 * How many people liked the reply. Without a login Xiaohongshu shows a larger count only as at
+	 * least a number, so 10+ reads as 10. Null when it did not send it.
+	 */
 	likes: number | null;
+	/**
+	 * Names `likes` when it is not the full number, such as 10+ read as 10. An empty list means it
+	 * is the full number.
+	 */
+	rounded_counts: Array<string>;
+	/**
+	 * Old name of `rounded_counts`, kept for as long as /v2 is served. True when that list names
+	 * `likes`.
+	 */
 	likes_rounded: boolean;
+	/** The pictures attached to the reply. Empty when it has none. */
 	images: Array<XiaohongshuCommentImage>;
+	/** The recording of a voice reply. Null when it is written. */
+	voice: XiaohongshuCommentVoice | null;
+	/** The person who wrote the reply. Null when Xiaohongshu did not name one. */
 	author: XiaohongshuNoteAuthor | null;
+	/**
+	 * The person the reply answers, who wrote the comment above it or another reply. Null when
+	 * Xiaohongshu did not name one.
+	 */
 	reply_to: XiaohongshuNoteAuthor | null;
+	/** The people the reply @-mentions. Empty when it names nobody. */
 	mentions: Array<XiaohongshuMention>;
+	/** Whether the note's own creator wrote the reply (作者). */
 	by_note_author: boolean;
 };
 
 /** A topic (话题) a note tags, written #name[话题]# in its text. */
 export type XiaohongshuTopic = {
+	/** Xiaohongshu's id of the topic. Null on some saved notes, which hold the name alone. */
 	id: string | null;
+	/** The topic's name without the #, such as 露营. */
 	name: string;
+	/**
+	 * Xiaohongshu's own English name of the topic, written as one word such as `eurotrip` and cut
+	 * with ... when it is long. Null when Xiaohongshu gave none, and on some saved notes.
+	 */
+	name_en: string | null;
 };
 
 /** A video note's file. */
 export type XiaohongshuVideo = {
+	/** Link to the MP4 file. */
 	url: string;
+	/**
+	 * Link to the video file as the creator uploaded it, which can be many times larger than
+	 * `url`. It can be HEVC (H.265), which some browsers play with sound but no picture, so use `url`
+	 * to play it in a page. Null when Xiaohongshu named no file, and on a note in a creator's saved
+	 * list of notes.
+	 */
+	original_url: string | null;
+	/**
+	 * Every file Xiaohongshu serves of the video, `h264` first. The first one is `url`. Null on a
+	 * note in a creator's saved list of notes.
+	 */
+	files: Array<XiaohongshuVideoFile> | null;
+	/**
+	 * Whether the video has a sound track. Null when Xiaohongshu did not say, and on a note in a
+	 * creator's saved list of notes.
+	 */
+	has_audio: boolean | null;
+	/** Width of this file in pixels. Null when Xiaohongshu did not send it. */
 	width: number | null;
+	/** Height of this file in pixels. Null when Xiaohongshu did not send it. */
 	height: number | null;
+	/** Length in whole seconds. Null when Xiaohongshu did not send it. */
 	duration_s: number | null;
+	/**
+	 * The chapters the video is split into, in order. Empty when it has none. Null on a saved
+	 * note.
+	 */
+	chapters: Array<XiaohongshuVideoChapter> | null;
+};
+
+/** A chapter (章节) of a video. */
+export type XiaohongshuVideoChapter = {
+	/** The chapter's name. */
+	title: string;
+	/** Where it starts, in seconds from the start of the video. */
+	start_s: number;
+};
+
+/** One of the files Xiaohongshu serves of a note's video. */
+export type XiaohongshuVideoFile = {
+	/** Link to the MP4 file. */
+	url: string;
+	/** How the picture is encoded. Every player opens `h264`. */
+	codec: 'h264' | 'h265' | 'h266' | 'av1';
+	/** Width in pixels. Null when Xiaohongshu did not send it. */
+	width: number | null;
+	/** Height in pixels. Null when Xiaohongshu did not send it. */
+	height: number | null;
+	/** Frames per second. Null when Xiaohongshu did not send it. */
+	fps: number | null;
+	/** Size of the file in bytes. Null when Xiaohongshu did not send it. */
+	size_bytes: number | null;
+	/**
+	 * Average bits per second of picture and sound together. Null when Xiaohongshu did not send
+	 * it.
+	 */
+	bitrate: number | null;
+	/** Other links to the same file. Empty when Xiaohongshu gave none. */
+	backup_urls: Array<string>;
+};
+
+/** The album card in a music video's description. */
+export type YouTubeAlbumCard = {
+	/** The album's name. */
+	title: string | null;
+	/** The artist YouTube names under it. Null when the card has one line. */
+	artist: string | null;
+	/** Link to the album's cover. */
+	cover_url: string | null;
+};
+
+/** The playlist a community post shares. */
+export type YouTubeAttachedPlaylist = {
+	/** YouTube's id of the playlist. */
+	playlist_id: string;
+	/** The playlist's title. */
+	title: string | null;
+	/** Link to the playlist's cover picture. */
+	thumbnail_url: string | null;
+	/** The channel that made it. Null when the card names none. */
+	channel: YouTubeChannelRef | null;
+};
+
+/** The video a community post shares. */
+export type YouTubeAttachedVideo = {
+	/** YouTube's id of the video. */
+	video_id: string;
+	/** The video's title. */
+	title: string | null;
+	/** Link to the video's cover picture. */
+	thumbnail_url: string | null;
+	/**
+	 * The channel that published it, which can be another channel than the post's. Null when the
+	 * card names none.
+	 */
+	channel: YouTubeChannelRef | null;
+};
+
+/** A language the video can be heard in. */
+export type YouTubeAudioTrack = {
+	/** The track's language code, such as en-US or es. */
+	language: string;
+	/** YouTube's name for the track, such as "English (US) original". */
+	name: string | null;
+	/** Whether the player picks this track for the reader's language. */
+	is_default: boolean | null;
 };
 
 /** A caption track a video offers. */
 export type YouTubeCaptionTrack = {
+	/** The track's language code, such as en or pt-BR. */
 	language: string;
+	/** YouTube's name for the track, such as "English (auto-generated)". */
 	name: string | null;
+	/** Whether YouTube's speech recognition wrote the track. */
 	is_auto_generated: boolean;
 };
 
 /** A YouTube channel as its own page and About panel show it. */
 export type YouTubeChannel = {
+	/** YouTube's id of the channel, which starts with UC and never changes. */
 	channel_id: string;
+	/** The channel's handle without the @, such as NASA. Null when the read named none. */
 	handle: string | null;
+	/** The channel's display name. */
 	name: string | null;
+	/** Link to the channel's page, by its @handle, or by its id when it has none. */
 	url: string;
+	/** The text of the About panel. Null when the channel wrote none. */
 	description: string | null;
+	/**
+	 * How many accounts subscribe. YouTube rounds it from 1,000 up. Null when YouTube shows no
+	 * count, as when the channel hides it.
+	 */
 	subscribers: number | null;
-	subscribers_rounded: boolean | null;
+	/**
+	 * How many videos YouTube counts on the channel. Null when YouTube states
+	 * no count, as for a channel with none.
+	 */
 	videos: number | null;
+	/**
+	 * Views of all its videos together, the full number. Null when YouTube states no count, as for
+	 * a channel with no videos.
+	 */
 	views: number | null;
+	/**
+	 * The counts above that YouTube sent rounded, such as 532M for `subscribers`. An empty list
+	 * means every count is the full number.
+	 */
+	rounded_counts: Array<'subscribers' | 'videos'>;
+	/**
+	 * Old name of `rounded_counts`, kept for as long as /v2 is served: `true` when `rounded_counts`
+	 * names `subscribers`. Null when that is unknown or there is no count.
+	 */
+	subscribers_rounded: boolean | null;
+	/** The day the channel was made, YYYY-MM-DD. Null when YouTube did not send it. */
 	joined_on: string | null;
+	/**
+	 * The country the channel chose, as YouTube writes it, such as United States. Null when it
+	 * shows none.
+	 */
 	country: string | null;
-	is_verified: boolean;
+	/** Whether the channel has a check mark beside its name. Null when the read did not say. */
+	is_verified: boolean | null;
+	/** Link to the channel's picture. */
 	avatar_url: string | null;
+	/** Link to the wide picture on top of the channel's page. Null when YouTube sent none. */
 	banner_url: string | null;
+	/** The links on the About panel, in the order it shows them. Empty when the channel lists none. */
 	links: Array<YouTubeChannelLink>;
+	/**
+	 * Whether the About panel offers a business email to signed-in viewers. The address itself is
+	 * never in the answer. Null when the answer comes from our saved data, which keeps no such
+	 * mark.
+	 */
 	has_business_email: boolean | null;
+	/**
+	 * The search words the channel gave itself, which YouTube does not show. Empty when it gave
+	 * none.
+	 */
+	keywords: Array<string> | null;
+	/** `country` as a two-letter code, such as US. Null when the channel shows no country. */
+	country_code: string | null;
+	/** The playlist of everything the channel uploaded, which the playlist call reads. */
+	uploads_playlist_id: string | null;
+	/**
+	 * The video that plays on top of the channel's page for viewers who do not subscribe. Null when
+	 * it set none, and in the creator call when that also reads the channel's posts.
+	 */
+	trailer_video_id: string | null;
+	/**
+	 * Whether YouTube marks the channel as an Official Artist Channel. Null when the read did not
+	 * say.
+	 */
+	is_verified_artist: boolean | null;
+	/**
+	 * `true` when the channel's page offers a paid membership. Null when it shows no Join button,
+	 * which YouTube also hides from some viewers.
+	 */
+	has_memberships: boolean | null;
+	/**
+	 * Whether the channel is live now, as the badge on its picture says. Null when the read did not
+	 * open the channel's page.
+	 */
+	is_live_now: boolean | null;
+	/** Whether YouTube counts the channel as fit for all ages. Null when the read did not say. */
+	is_family_safe: boolean | null;
+	/**
+	 * The countries the channel's page opens in, as two-letter codes. Null when the read did not
+	 * say.
+	 */
+	available_countries: Array<string> | null;
+	/** The artist's life story YouTube adds to an Official Artist Channel. Null when it shows none. */
+	artist_bio: string | null;
+	/**
+	 * The Facebook page the channel linked in its old settings, as YouTube stores it. Null when it
+	 * has none, as most do.
+	 */
+	facebook_profile: string | null;
 };
 
 /** A link the channel lists on its About panel. */
 export type YouTubeChannelLink = {
+	/**
+	 * The words the channel gave the link, such as "MY IG". Null when the link comes from our saved
+	 * data, which keeps none.
+	 */
 	title: string | null;
+	/** The address the link opens. */
 	url: string;
 };
 
 /**
  * A channel as another object names it: the channel that published a video or a community
- * post, made a playlist, or a collaborator a video credits. A listing names fewer of these
- * facts than a watch page.
+ * post, made a playlist, or a collaborator a video credits.
  */
 export type YouTubeChannelRef = {
+	/** YouTube's id of the channel, which starts with UC. */
 	channel_id: string | null;
+	/**
+	 * The channel's handle without the @. Null when YouTube named the channel by its id or display
+	 * name only.
+	 */
 	handle: string | null;
+	/** The channel's display name. */
 	name: string | null;
+	/** Link to the channel's picture. Null where YouTube shows the name without a picture. */
 	avatar_url: string | null;
+	/**
+	 * Whether YouTube shows a check mark or an artist's note beside the channel's name. Only the
+	 * video call reads it, for the channel that published the video, so it is null elsewhere.
+	 */
+	is_verified: boolean | null;
+	/**
+	 * How many accounts subscribe, rounded by YouTube from 1,000 up. Only the video call reads it,
+	 * for the channel that published the video, so it is null elsewhere. Null also when the channel
+	 * hides the count, and on a video of several channels.
+	 */
+	subscribers: number | null;
+	/**
+	 * Holds `subscribers` when YouTube sent that count rounded, such as 532M. An empty list means
+	 * every count is the full number.
+	 */
+	rounded_counts: Array<string>;
+};
+
+/**
+ * Figures we work out over the videos one read answered. YouTube shows no share count, so
+ * `average_shares` is always null. A listed video says only its views, which YouTube rounds, so
+ * the figures that need likes, comments or dates are null unless the read opened its videos.
+ */
+export type YouTubeChannelVideoStats = {
+	/** Mean views of the posts that say their views. Null when none does. */
+	average_views: number | null;
+	/**
+	 * Median views of the posts that say their views, which one very popular post does not lift.
+	 * Null when none does.
+	 */
+	median_views: number | null;
+	/**
+	 * Mean likes of the read videos that show them. Null when none does, as in a list whose videos
+	 * were not opened or when the channel hides its likes.
+	 */
+	average_likes: number | null;
+	/** Mean comments of the posts that say their comments. Null when none does. */
+	average_comments: number | null;
+	/** Always null, because YouTube shows no share count. */
+	average_shares: number | null;
+	/**
+	 * The mean of (likes + comments) / views over the read videos that show views and likes or
+	 * comments, so 0.02 is 2%. A video that shows only one of the two counts the other as 0. Null when
+	 * none shows them.
+	 */
+	average_engagement_rate: number | null;
+	/**
+	 * The mean of (likes + comments) / subscribers over the read videos that show both counts, so
+	 * 0.02 is 2%. YouTube rounds the subscribers from 1,000 up. Null when no video shows both counts,
+	 * and when the channel hides its subscribers.
+	 */
+	engagement_rate_by_followers: number | null;
+	/**
+	 * Uploads a week between the oldest and the newest read video, over at least one day. Null with
+	 * fewer than two dated videos, and on a list sorted by `popular` or `oldest`.
+	 */
+	posts_per_week: number | null;
+	/**
+	 * The id of the post with the most views, or with the most likes when none says its views. Null
+	 * when none says either.
+	 */
+	top_post_id: string | null;
+	/** How many of the read videos are videos, Shorts and streams. */
+	format_mix: YouTubeFormatMix | null;
+	/**
+	 * How many videos the figures are over. A video that does not show a count is in this number
+	 * and not in that count's figures.
+	 */
+	posts: number;
+	/**
+	 * Likes for each 1,000 views, over the read videos that show both counts, so 25 means 1 view in
+	 * 40 brought a like. Null when none shows both.
+	 */
+	likes_per_thousand_views: number | null;
+	/**
+	 * Uploads a week between the oldest and the newest read video, on a sorted list too. Null with
+	 * fewer than two dated videos.
+	 */
+	uploads_per_week: number | null;
+	/**
+	 * Days between the oldest and the newest read video, at least 1. Null with fewer than two dated
+	 * videos.
+	 */
+	cadence_window_days: number | null;
+	/** The read video with the most likes and comments. Null when none shows either. */
+	top_video: YouTubeVideo | null;
+};
+
+/** One chapter of a video's player bar. */
+export type YouTubeChapter = {
+	/** The chapter's name. */
+	title: string | null;
+	/** When it starts, in seconds from the start of the video. */
+	start_seconds: number | null;
+	/** Link to the picture YouTube shows for the chapter. */
+	thumbnail_url: string | null;
+};
+
+/** The viewer who sent a chat message. */
+export type YouTubeChatAuthor = {
+	/**
+	 * YouTube's id of the sender's channel, which starts with UC. Null for a gift, which YouTube
+	 * sends without it.
+	 */
+	channel_id: string | null;
+	/** The sender's handle without the @. Null when the chat shows a name in its place. */
+	handle: string | null;
+	/** Link to the sender's picture. */
+	avatar_url: string | null;
+	/** Whether the sender has a check mark. */
+	is_verified: boolean;
+	/** Whether the sender is the channel that streams. */
+	is_creator: boolean;
+	/**
+	 * The sender's paid membership of the channel, as its badge says it, such as "Member (6
+	 * months)". Null when the sender is no member.
+	 */
+	membership: string | null;
+};
+
+/** A message in the chat of a live stream. */
+export type YouTubeChatMessage = {
+	/** YouTube's id of the message. */
+	message_id: string;
+	/**
+	 * `message` for plain words, `super_chat` and `super_sticker` for a paid message or picture,
+	 * `membership` for a viewer who joined or stayed a member, `gifted_memberships` for one who paid
+	 * for others and `received_membership` for one who got it, `gift` for a gift bought with Jewels,
+	 * and `other` for a kind we do not know.
+	 */
+	kind:
+		| 'message'
+		| 'super_chat'
+		| 'super_sticker'
+		| 'membership'
+		| 'gifted_memberships'
+		| 'received_membership'
+		| 'gift'
+		| 'other';
+	/**
+	 * The words, with a channel's own emoji as its :name:. For a paid picture, a membership or a
+	 * gift, the line YouTube prints about it. Null when it has no words.
+	 */
+	text: string | null;
+	/** Who sent it. */
+	author: YouTubeChatAuthor;
+	/** When it was sent, ISO 8601 in UTC. Null for a gift, which YouTube sends without a time. */
+	published_at: string | null;
+	/**
+	 * How far into the stream's recording it shows, in milliseconds, 0 for one sent before the
+	 * start. Null while the stream is on.
+	 */
+	offset_ms: number | null;
+	/** What a Super Chat or Super Sticker cost its sender, in `currency`. Null for the rest. */
+	amount: number | null;
+	/**
+	 * The three-letter code of the currency the sender paid in, such as USD. Null when nothing was
+	 * paid, or YouTube printed a sign we do not know.
+	 */
+	currency: string | null;
+	/** The amount as YouTube prints it, such as $4.99. Null when nothing was paid. */
+	amount_text: string | null;
+	/**
+	 * How many replies a Super Chat has. Null for one YouTube sends no count with, and for every
+	 * other kind.
+	 */
+	reply_count: number | null;
+	/** Whether the sender is a paying member of the channel. */
+	is_member: boolean;
+	/** Whether the sender moderates the chat. */
+	is_moderator: boolean;
+};
+
+/** A poll the channel has open in the chat of its stream. */
+export type YouTubeChatPoll = {
+	/** What the poll asks. */
+	question: string | null;
+	/** The answers viewers can pick, in the order the chat shows them. */
+	choices: Array<YouTubeChatPollChoice>;
+	/** Votes over all choices so far, the full number. Null when YouTube sent none. */
+	total_votes: number | null;
+};
+
+/** One answer a poll in the chat offers. */
+export type YouTubeChatPollChoice = {
+	/** The words of the choice. */
+	text: string | null;
+	/** Its share of the votes, from 0 to 1, such as 0.525 for 52.5%. Null when YouTube sent none. */
+	vote_share: number | null;
 };
 
 /** A top-level comment on a video. */
 export type YouTubeComment = {
+	/** YouTube's id of the comment, the `lc` of a link to it. */
 	comment_id: string;
+	/**
+	 * Link that opens the video with this comment on top. Null when the read did not name the
+	 * video.
+	 */
+	url: string | null;
+	/** The words of the comment. Null when YouTube sent the comment with no text. */
 	text: string | null;
+	/**
+	 * The links in the text, each address once and in full. Empty when it has none. Null on a saved
+	 * comment.
+	 */
+	links: Array<YouTubeDescriptionLink> | null;
+	/** YouTube's age label, such as "5 years ago". YouTube shows no exact time for a comment. */
 	published_text: string | null;
+	/**
+	 * The latest time `published_text` allows, ISO 8601 in UTC, counted from when the page was
+	 * read. Null when there is no label.
+	 */
 	published_by: string | null;
+	/** Whether the author changed it after posting. Null when there is no age label. */
+	is_edited: boolean | null;
+	/** Likes of the comment, rounded by YouTube from 1,000 up. */
 	likes: number | null;
-	likes_rounded: boolean | null;
-	author: YouTubeCommentAuthor;
-	is_pinned: boolean | null;
+	/** Replies to the comment, rounded by YouTube from 1,000 up. */
 	replies: number | null;
+	/**
+	 * The counts above that YouTube sent rounded, such as 1.1M for `likes`. An empty list means
+	 * every count is the full number.
+	 */
+	rounded_counts: Array<'likes' | 'replies'>;
+	/**
+	 * Old name of `rounded_counts`, kept for as long as /v2 is served: `true` when `rounded_counts`
+	 * names `likes`. Null when that is unknown.
+	 */
+	likes_rounded: boolean | null;
+	/** Who wrote the comment. */
+	author: YouTubeCommentAuthor;
+	/** Whether the creator pinned the comment on top. Null on a saved comment. */
+	is_pinned: boolean | null;
+	/** Whether the creator gave the comment a heart. Null on a saved comment. */
+	is_hearted: boolean | null;
+	/**
+	 * Link to the picture or GIF in the comment. Null when it has none, and on a saved comment
+	 * whose link YouTube no longer serves.
+	 */
+	image_url: string | null;
+	/**
+	 * What the comment holds beside its words, also once its link has expired. unknown when it has
+	 * no words and the read does not say what it holds instead. Null when it is words alone.
+	 */
+	attachment: ('image' | 'unknown') | null;
+	/**
+	 * Send it to the comment replies call to read the replies. Null when the comment has none, and
+	 * on a saved comment.
+	 */
 	replies_token: string | null;
+	/**
+	 * The first replies, as many as the call's `comments_replies` asked for. Empty when the comment
+	 * has none. Null when the call asked for none, and when reading them failed.
+	 */
+	replies_items: Array<YouTubeCommentReply> | null;
 };
 
 /** The channel that wrote a comment or a reply. */
 export type YouTubeCommentAuthor = {
+	/**
+	 * YouTube's id of the author's channel, which starts with UC. Null on a saved comment whose
+	 * author we do not know by id.
+	 */
 	channel_id: string | null;
+	/** The author's handle without the @. */
 	handle: string | null;
+	/** Link to the author's picture. Null when the read has none. */
 	avatar_url: string | null;
+	/** Whether the author has a check mark. Null when the read did not say. */
 	is_verified: boolean | null;
+	/** Whether the author is the channel that published the video. Null when the read did not say. */
 	is_creator: boolean | null;
+	/** Whether the author is an Official Artist Channel. Null when the read did not say. */
+	is_verified_artist: boolean | null;
+	/**
+	 * The author's paid membership of the video's channel, as its badge says it, such as "Member (6
+	 * months)". Null when the author is no member, and on a saved comment.
+	 */
+	membership: string | null;
+};
+
+/** A reply to a top-level comment. */
+export type YouTubeCommentReply = {
+	/** YouTube's id of the reply. */
+	comment_id: string;
+	/** The `comment_id` of the top-level comment it stands under. */
+	parent_comment_id: string | null;
+	/**
+	 * Link that opens the video with this reply on top. Null when the read did not name the
+	 * video.
+	 */
+	url: string | null;
+	/** The words of the reply. Null when YouTube sent the reply with no text. */
+	text: string | null;
+	/**
+	 * The links in the text, each address once and in full. Empty when it has none. Null on a saved
+	 * reply.
+	 */
+	links: Array<YouTubeDescriptionLink> | null;
+	/** YouTube's age label, such as "5 years ago". YouTube shows no exact time for a reply. */
+	published_text: string | null;
+	/**
+	 * The latest time `published_text` allows, ISO 8601 in UTC, counted from when the page was
+	 * read. Null when there is no label.
+	 */
+	published_by: string | null;
+	/** Whether the author changed it after posting. Null when there is no age label. */
+	is_edited: boolean | null;
+	/** Likes of the reply, rounded by YouTube from 1,000 up. */
+	likes: number | null;
+	/**
+	 * Holds `likes` when YouTube sent that count rounded, such as 1.1K. An empty list means every
+	 * count is the full number.
+	 */
+	rounded_counts: Array<string>;
+	/**
+	 * Old name of `rounded_counts`, kept for as long as /v2 is served: `true` when `rounded_counts`
+	 * names `likes`. Null when that is unknown.
+	 */
+	likes_rounded: boolean | null;
+	/** Who wrote the reply. */
+	author: YouTubeCommentAuthor;
+	/** Whether the creator gave the reply a heart. Null on a saved reply. */
+	is_hearted: boolean | null;
+	/**
+	 * Link to the picture or GIF in the reply. Null when it has none, and on a saved reply whose
+	 * link YouTube no longer serves.
+	 */
+	image_url: string | null;
+	/**
+	 * What the reply holds beside its words, also once its link has expired. unknown when it has
+	 * no words and the read does not say what it holds instead. Null when it is words alone.
+	 */
+	attachment: ('image' | 'unknown') | null;
+};
+
+/** A post on a channel's Posts tab. */
+export type YouTubeCommunityPost = {
+	/** YouTube's id of the post. */
+	post_id: string;
+	/** Link to the post. */
+	url: string;
+	/** The words of the post. Null when it has none. */
+	text: string | null;
+	/**
+	 * The websites the text links to. Empty when it links to none. Null on a post read before we
+	 * kept them.
+	 */
+	links: Array<YouTubePostLink> | null;
+	/** The #words of the post, without the #. */
+	hashtags: Array<string>;
+	/** YouTube's age label, such as "3 days ago". */
+	published_text: string | null;
+	/**
+	 * When the post was published, ISO 8601 in UTC. Only the community post call reads the page
+	 * that names it, so it is null in a list.
+	 */
+	published_at: string | null;
+	/** Whether YouTube marks the post as edited. */
+	edited: boolean | null;
+	/**
+	 * The latest time `published_text` allows, ISO 8601 in UTC, counted from when the page was
+	 * read. Null when there is no label.
+	 */
+	published_by: string | null;
+	/** Likes of the post. Null when YouTube shows no count. */
+	likes: number | null;
+	/**
+	 * Comments on the post. Null when YouTube prints no count, as with comments off. A channel's
+	 * list also leaves it out on some posts whose count the community post call reads.
+	 */
+	comments: number | null;
+	/**
+	 * The counts above that YouTube sent rounded, such as 2.4K for `comments`. An empty list means
+	 * every count is the full number.
+	 */
+	rounded_counts: Array<'likes' | 'comments'>;
+	/**
+	 * Old name of `rounded_counts`, kept for as long as /v2 is served: `true` when `rounded_counts`
+	 * names `likes`. Null when that is unknown or there is no count.
+	 */
+	likes_rounded: boolean | null;
+	/**
+	 * Old name of `rounded_counts`, kept for as long as /v2 is served: `true` when `rounded_counts`
+	 * names `comments`. Null when that is unknown or there is no count.
+	 */
+	comments_rounded: boolean | null;
+	/** The channel that wrote the post. */
+	channel: YouTubeChannelRef;
+	/** The pictures of the post, in order. Empty when it has none. */
+	images: Array<YouTubeImage>;
+	/** The video the post shares. Null when it shares none. */
+	video: YouTubeAttachedVideo | null;
+	/** The playlist the post shares. Null when it shares none. */
+	playlist: YouTubeAttachedPlaylist | null;
+	/** The poll of the post. Null when it has none. */
+	poll: YouTubePoll | null;
+	/** The quiz of the post, a poll with a right answer. Null when it has none. */
+	quiz: YouTubeQuiz | null;
+	/**
+	 * The post of another channel this one shares, whole. The fields above are then the sharing
+	 * channel's own: its words, its time and its name. Null when it shares none, and when YouTube no
+	 * longer shows the one it shared.
+	 */
+	shared_post: YouTubeSharedPost | null;
+};
+
+/** A link in a video's description or in a comment. */
+export type YouTubeDescriptionLink = {
+	/** The full address the link opens. */
+	url: string;
+	/** The words the text shows for it. YouTube cuts a long address short here. */
+	text: string | null;
+};
+
+/** One item the channel shows over the last seconds of the video. */
+export type YouTubeEndScreenItem = {
+	/** What the item opens. */
+	kind: Opens;
+	/** YouTube's id of the video, playlist or channel. Null for a website. */
+	id: string | null;
+	/** Link to what the item opens. Null when YouTube sent none. */
+	url: string | null;
+	/** The item's title. */
+	title: string | null;
+	/** Link to the item's picture. */
+	image_url: string | null;
+	/** When it appears, in milliseconds from the start of the video. */
+	start_ms: number | null;
+	/** When it goes away, in milliseconds from the start of the video. */
+	end_ms: number | null;
+};
+
+/** A channel another channel features on its Home tab. */
+export type YouTubeFeaturedChannel = {
+	/** YouTube's id of the channel, which starts with UC. */
+	channel_id: string;
+	/** The channel's handle without the @. Null when its card names none. */
+	handle: string | null;
+	/** The channel's display name. */
+	name: string | null;
+	/** Link to the channel's picture. */
+	avatar_url: string | null;
+	/**
+	 * How many accounts subscribe. YouTube rounds it from 1,000 up. Null when the card shows no
+	 * count, as when the channel hides it.
+	 */
+	subscribers: number | null;
+	/** How many videos YouTube counts on the channel. Null when the card shows no count. */
+	videos: number | null;
+	/**
+	 * The counts above that YouTube sent rounded, such as 1.2M for `subscribers`. An empty list
+	 * means every count is the full number.
+	 */
+	rounded_counts: Array<'subscribers' | 'videos'>;
+	/** Whether the channel has a check mark beside its name. Null when the read did not say. */
+	is_verified: boolean | null;
+	/** The heading the featuring channel gave the section, such as "Good Stuff". */
+	section_title: string | null;
+};
+
+/** How many of the read videos are videos, Shorts and live streams. */
+export type YouTubeFormatMix = {
+	/** Read videos that are neither a Short nor a stream. */
+	videos: number | null;
+	/** Shorts among the read videos. */
+	shorts: number | null;
+	/** Live streams among the read videos, those that ended included. */
+	lives: number | null;
+};
+
+/** The game card in a gaming video's description. */
+export type YouTubeGameCard = {
+	/** The game's name. */
+	title: string | null;
+	/** The year YouTube prints under it, such as 2011. Null when the card has one line. */
+	release_year: string | null;
+	/** Link to the game's picture. */
+	cover_url: string | null;
+};
+
+/** A picture of a community post, at its largest size. */
+export type YouTubeImage = {
+	/** Link to the picture. */
+	url: string;
+	/** Width in pixels. Null when YouTube did not send it. */
+	width: number | null;
+	/** Height in pixels. Null when YouTube did not send it. */
+	height: number | null;
+};
+
+/** The video a Short links to. */
+export type YouTubeLinkedVideo = {
+	/** YouTube's id of the video. */
+	video_id: string;
+	/** The video's title. */
+	title: string | null;
 };
 
 /** A playlist as a channel's Playlists tab or a search lists it. */
 export type YouTubeListedPlaylist = {
+	/** `podcast` for a playlist the channel published as one, whose videos are its episodes. */
+	type: 'playlist' | 'podcast';
+	/** YouTube's id of the playlist, the `list` of its link. */
 	playlist_id: string;
+	/** Link to the playlist. */
 	url: string;
+	/** The playlist's title. */
 	title: string | null;
+	/** How many videos it holds, a podcast's episodes. Null when YouTube shows no count. */
 	videos: number | null;
+	/** Link to the playlist's cover picture. */
 	thumbnail_url: string | null;
+	/** The channel that made it. Null when YouTube names none. */
 	channel: YouTubeChannelRef | null;
 };
 
-/**
- * When a live stream ran. A listing (a channel's Live tab, a search) says only whether it is
- * on now, still to come or over, so its times are null; the video's own watch page gives them.
- */
+/** Whether a live stream is on, to come or over, when it ran and how many people watch it. */
 export type YouTubeLiveDetails = {
+	/**
+	 * When the stream started, or is due to start while it is upcoming, ISO 8601 in UTC. Null in a
+	 * list, except for an upcoming stream in a search or in the live_now call.
+	 */
 	started_at: string | null;
+	/** When the stream ended, ISO 8601 in UTC. Null in a list, and before the stream ends. */
 	ended_at: string | null;
+	/** Whether the stream is on now. */
 	is_live_now: boolean;
-	is_upcoming?: boolean | null;
+	/** Whether the stream is scheduled and has not started. Null when the read did not say. */
+	is_upcoming: boolean | null;
+	/**
+	 * How many people watch the stream now, or wait for it while it is upcoming. Null after it
+	 * ended, and when YouTube shows no number.
+	 */
+	viewers: number | null;
+	/**
+	 * Holds `viewers` when YouTube sent that count rounded, such as 7.8K. An empty list means every
+	 * count is the full number.
+	 */
+	rounded_counts: Array<string>;
+};
+
+/** A note of the "How this was made" section. */
+export type YouTubeMakingNote = {
+	/** The note's heading, such as Auto-dubbed or "Made with AI". */
+	title: string | null;
+	/** The sentence under the heading. */
+	text: string | null;
+};
+
+/** The place a channel tagged on a video. */
+export type YouTubePlace = {
+	/** The place's name, such as San Diego Zoo. */
+	name: string | null;
+	/** The place's Google Maps id, such as ChIJyYB_SZVU2YARR-I1Jjf08F0. */
+	id: string;
+};
+
+/** A community post's poll: its choices and the total of its votes. */
+export type YouTubePoll = {
+	/** The answers viewers can pick, in the order the post shows them. */
+	choices: Array<YouTubePollChoice>;
+	/** Votes over all choices. Null when YouTube shows no total. */
+	total_votes: number | null;
+	/**
+	 * Holds `total_votes` when YouTube sent it rounded, such as 1.8M. An empty list means every
+	 * count is the full number.
+	 */
+	rounded_counts: Array<string>;
+	/**
+	 * Old name of `rounded_counts`, kept for as long as /v2 is served: `true` when `rounded_counts`
+	 * names `total_votes`. Null when that is unknown or there is no count.
+	 */
+	total_votes_rounded: boolean | null;
+};
+
+/** One answer a poll offers. YouTube shows each choice's votes to signed-in viewers only. */
+export type YouTubePollChoice = {
+	/** The words of the choice. */
+	text: string | null;
+	/** Link to the picture of the choice. Null when it has none. */
+	image_url: string | null;
+};
+
+/** A website a community post links to. */
+export type YouTubePostLink = {
+	/** The address, in full. */
+	url: string;
+	/** The words that carry the link, which YouTube cuts short for a long address. */
+	text: string | null;
+};
+
+/** A product the channel tagged in the video. */
+export type YouTubeProduct = {
+	/** The product's name. */
+	title: string | null;
+	/** The product's text. Null when the shop sent none. */
+	description: string | null;
+	/** The shop that sells it. */
+	merchant: string | null;
+	/**
+	 * The price as YouTube prints it, such as $24.99, in the currency of the country the page was
+	 * read from. Null when it shows none.
+	 */
+	price: string | null;
+	/** A note on the price, such as Unavailable. Null when the product can be bought. */
+	status: string | null;
+	/** Link to the product in the shop. */
+	url: string | null;
+	/** Link to the product's picture. */
+	image_url: string | null;
+	/**
+	 * True when YouTube notes that the channel earns commission on the product. Null when it shows
+	 * no note, which does not mean the product pays nothing: YouTube leaves the note off where the
+	 * shop does not sell.
+	 */
+	earns_commission: boolean | null;
+};
+
+/** A button YouTube sells a film or show with. */
+export type YouTubePurchaseOption = {
+	/** YouTube's words on the button, such as "Buy" or "From $1.99". */
+	text: string;
+	/** What the button sells. Null when its words name neither, as "From $1.99" does. */
+	kind: ('buy' | 'rent' | 'buy_or_rent') | null;
+	/**
+	 * The price as YouTube prints it, such as $1.99, in the currency of the country the page was
+	 * read from. It is the lowest one when `text` says "From". Null when the button shows none.
+	 */
+	price: string | null;
+};
+
+/** A community post's quiz: its answers, the right one and how many people answered. */
+export type YouTubeQuiz = {
+	/** The answers viewers can pick, in the order the post shows them. */
+	choices: Array<YouTubeQuizChoice>;
+	/** What the channel says once a viewer has answered. Null when it wrote nothing. */
+	explanation: string | null;
+	/** How many people answered. Null when YouTube shows no total. */
+	total_answers: number | null;
+	/**
+	 * Holds `total_answers` when YouTube sent it rounded, such as 17K. An empty list means every
+	 * count is the full number.
+	 */
+	rounded_counts: Array<string>;
+};
+
+/** One answer a quiz offers. */
+export type YouTubeQuizChoice = {
+	/** The words of the answer. */
+	text: string | null;
+	/** Link to the picture of the answer. Null when it has none. */
+	image_url: string | null;
+	/** Whether it is the right answer. Null when YouTube did not say. */
+	is_correct: boolean | null;
+};
+
+/** An album or a single as a channel's Releases tab lists it, a playlist of its tracks. */
+export type YouTubeRelease = {
+	/** `playlist` for every release, since YouTube keeps a release as a playlist. */
+	type: 'playlist' | 'podcast';
+	/** YouTube's id of the release's playlist, the `list` of its link. */
+	playlist_id: string;
+	/** Link to the release's playlist. */
+	url: string;
+	/** The release's title. */
+	title: string | null;
+	/** How many tracks it holds. Null when YouTube shows no count. */
+	videos: number | null;
+	/** Link to the release's cover picture. */
+	thumbnail_url: string | null;
+	/** The channel whose Releases tab lists it. */
+	channel: YouTubeChannelRef | null;
+	/**
+	 * The artists YouTube credits, in its order, such as Mirelle Oakhasp and Tobin
+	 * Larkmoss. An empty list means YouTube named none.
+	 */
+	artists: Array<YouTubeChannelRef>;
+	/**
+	 * YouTube's word for the kind of release, such as "Album", which it also shows on singles. Null
+	 * when it shows none.
+	 */
+	release_type: string | null;
+};
+
+/** One stretch of the "Most replayed" graph over the player bar. */
+export type YouTubeReplayedStretch = {
+	/** When the stretch starts, in milliseconds from the start of the video. */
+	start_ms: number | null;
+	/** How long the stretch is, in milliseconds. */
+	duration_ms: number | null;
+	/**
+	 * How often viewers replay it, from 0 to 1, where 1 is the most replayed stretch of this
+	 * video.
+	 */
+	score: number | null;
+};
+
+/** The post another post shares, as YouTube shows it inside that post. */
+export type YouTubeSharedPost = {
+	/** YouTube's id of the post. */
+	post_id: string;
+	/** Link to the post. */
+	url: string;
+	/** The words of the post. Null when it has none. */
+	text: string | null;
+	/** The websites the text links to. Empty when it links to none. */
+	links: Array<YouTubePostLink>;
+	/** The #words of the post, without the #. */
+	hashtags: Array<string>;
+	/** YouTube's age label, such as "3 days ago". */
+	published_text: string | null;
+	/** Whether YouTube marks the post as edited. */
+	edited: boolean | null;
+	/**
+	 * The latest time `published_text` allows, ISO 8601 in UTC, counted from when the page was
+	 * read. Null when there is no label.
+	 */
+	published_by: string | null;
+	/** Likes of the post. Null when YouTube shows no count. */
+	likes: number | null;
+	/** Comments on the post. Null when YouTube prints no count. */
+	comments: number | null;
+	/**
+	 * The counts above that YouTube sent rounded, such as 2.4K for `comments`. An empty list means
+	 * every count is the full number.
+	 */
+	rounded_counts: Array<'likes' | 'comments'>;
+	/** The channel that wrote the post. */
+	channel: YouTubeChannelRef;
+	/** The pictures of the post, in order. Empty when it has none. */
+	images: Array<YouTubeImage>;
+	/** The video the post shares. Null when it shares none. */
+	video: YouTubeAttachedVideo | null;
+	/** The playlist the post shares. Null when it shares none. */
+	playlist: YouTubeAttachedPlaylist | null;
+	/** The poll of the post. Null when it has none. */
+	poll: YouTubePoll | null;
+	/** The quiz of the post, a poll with a right answer. Null when it has none. */
+	quiz: YouTubeQuiz | null;
+};
+
+/** A song YouTube recognized in a video, from the Music shelf of its description. */
+export type YouTubeSong = {
+	/** The song's name. */
+	song: string | null;
+	/** The artists, as YouTube prints them in one line. */
+	artist: string | null;
+	/** The album or single the song is on. Null when YouTube names none. */
+	album: string | null;
+	/** YouTube's id of the song's own video. */
+	video_id: string;
+	/** Link to the album's cover. */
+	image_url: string | null;
+};
+
+/** The sound a Short plays. */
+export type YouTubeSound = {
+	/**
+	 * YouTube's id of the sound, which is the id of the video it was cut from or of its song. Null
+	 * when YouTube did not send it.
+	 */
+	sound_id: string | null;
+	/** The sound's name, such as "Original Sound". */
+	title: string | null;
+	/** Link to the Shorts made with the sound. Null when `sound_id` is null. */
+	url: string | null;
 };
 
 /**
- * A sponsor the description or transcript names, with the words that name it. Our own
- * heuristic read, not YouTube's list.
+ * A sponsor we found in a video's description or transcript. YouTube names no sponsors, so it
+ * is our own estimate from the words.
  */
 export type YouTubeSponsorMention = {
+	/** The brand, or a linked site's domain when nothing names one. */
 	name: string;
+	/** How sure we are, from 0 to 1. */
 	confidence: number | null;
+	/** The words or the link that name it. */
 	evidence: string | null;
+	/**
+	 * `description_link` for a link in the description, else a phrase such as "sponsored by" in the
+	 * description or transcript.
+	 */
 	source: 'transcript_or_description_phrase' | 'description_link';
 };
 
+/** A product in a channel's store. */
+export type YouTubeStoreProduct = {
+	/** The product's name. */
+	title: string | null;
+	/** The shop that sells it. */
+	merchant: string | null;
+	/**
+	 * The price as YouTube prints it, such as $24.99, in the currency of the country the page was
+	 * read from. Null when it shows none, as for a product not sold there.
+	 */
+	price: string | null;
+	/**
+	 * The higher price it had before a sale or a price drop, as YouTube prints it. Null when
+	 * YouTube shows none.
+	 */
+	original_price: string | null;
+	/**
+	 * The note YouTube prints about buying it, such as Unavailable or "Out of stock". Null when it
+	 * prints none.
+	 */
+	status: string | null;
+	/** Link to the product in the shop. */
+	url: string | null;
+	/** Link to the product's picture. */
+	image_url: string | null;
+	/**
+	 * The heading of the store's section that lists it, such as Featured, or the name of the
+	 * shopping collection it is in. Null when the section has no heading.
+	 */
+	section_title: string | null;
+};
+
+/** One size of a video's thumbnail. */
+export type YouTubeThumbnailImage = {
+	/** Link to the picture. */
+	url: string;
+	/** Width in pixels. Null when YouTube did not send it. */
+	width: number | null;
+	/** Height in pixels. Null when YouTube did not send it. */
+	height: number | null;
+	/** The picture's file type. */
+	format: 'jpg' | 'webp';
+};
+
+/** One stretch of a transcript. */
 export type YouTubeTranscriptSegment = {
+	/** When it starts, in milliseconds from the start of the video. */
 	start_ms: number;
+	/** How long it lasts, in milliseconds. Null when the track gives it no end. */
 	duration_ms: number | null;
+	/**
+	 * The words said in it: one sentence, or about 8 seconds of speech on a track with little
+	 * punctuation, as many auto-generated ones have.
+	 */
 	text: string;
 };
 
-/**
- * A video, a Short or a live stream: one object at one watch URL. A listing (a channel tab,
- * a playlist, a search) carries its title, views and a relative date; a video read from its
- * own watch page also carries its exact date, likes, description and the rest.
- */
-export type YouTubeVideo = {
-	video_id: string;
-	url: string;
-	title: string | null;
-	description: string | null;
-	format: 'video' | 'short' | 'live';
-	published_at: string | null;
-	published_text: string | null;
-	published_by: string | null;
-	duration_seconds: number | null;
-	views: number | null;
-	views_rounded: boolean | null;
-	likes: number | null;
-	comments: number | null;
-	comments_rounded: boolean | null;
-	comments_disabled: boolean | null;
-	paid_promotion: boolean | null;
-	category: string | null;
-	tags: Array<string> | null;
-	hashtags: Array<string>;
-	mentions: Array<string>;
-	thumbnail_url: string | null;
-	channel: YouTubeChannelRef | null;
-	collaborators: Array<YouTubeChannelRef> | null;
-	captions: Array<YouTubeCaptionTrack> | null;
-	live: YouTubeLiveDetails | null;
+/** One word of a transcript. */
+export type YouTubeTranscriptWord = {
+	/** The word, or a short run of words YouTube times as one. */
+	text: string;
+	/** When it starts, in milliseconds from the start of the video. */
+	start_ms: number;
 };
 
-export type YouTubeVideoSponsors = {
+/**
+ * A video, a Short or a live stream: one object at one watch URL. A list (a channel tab, a
+ * playlist, a search) carries its title, views and a relative date. The video call, and a list
+ * asked for `include_extras`, also carry its exact date, likes, description and the rest.
+ */
+export type YouTubeVideo = {
+	/** YouTube's id of the video, the `v` of its watch link. */
 	video_id: string;
+	/** Link to the watch page. */
+	url: string;
+	/**
+	 * The video's title. The video call shows the translation in its `language`, and the channel's
+	 * own title where YouTube has none.
+	 */
+	title: string | null;
+	/**
+	 * The text under the video. The video call shows the translation in its `language`, and the
+	 * channel's own text where YouTube has none. Null in a list, which does not send it, and when the
+	 * video has none.
+	 */
+	description: string | null;
+	/**
+	 * `short` for a Short, `live` for a stream that is on, to come or over, and `video`
+	 * for the rest. A playlist marks neither, so a Short or a stream reads `video` there.
+	 */
+	format: 'video' | 'short' | 'live';
+	/**
+	 * When the video was published, ISO 8601 in UTC. Null in a list, which sends only
+	 * `published_text`.
+	 */
+	published_at: string | null;
+	/**
+	 * YouTube's age label in a list, such as "3 weeks ago". Null when `published_at` is given, and
+	 * on a channel's Shorts tab, which shows no age.
+	 */
+	published_text: string | null;
+	/**
+	 * The latest time `published_text` allows, ISO 8601 in UTC, counted from when the page was
+	 * read. Null when `published_at` is given or there is no label.
+	 */
+	published_by: string | null;
+	/** Length in seconds. Null for a stream that has not ended, and for a Short in a list. */
+	duration_seconds: number | null;
+	/**
+	 * How often the video was watched. A list may send it rounded. Null for a stream in a list
+	 * while it is on or to come, whose `live.viewers` counts the people watching.
+	 */
+	views: number | null;
+	/** Likes of the video. Null in a list, and when the channel hides the count. */
+	likes: number | null;
+	/**
+	 * Comments and replies, rounded by YouTube from 1,000 up on most reads. Null in a list, when
+	 * comments are off and while a stream is on.
+	 */
+	comments: number | null;
+	/**
+	 * The counts above that YouTube sent rounded, such as 26M for `views`. A video from our saved
+	 * data names `views` when the number has only the digits YouTube prints in a list. An empty
+	 * list means every count is the full number.
+	 */
+	rounded_counts: Array<'views' | 'comments'>;
+	/**
+	 * Old name of `rounded_counts`, kept for as long as /v2 is served: `true` when `rounded_counts`
+	 * names `views`. Null when there is no count, and on a video from our saved data.
+	 */
+	views_rounded: boolean | null;
+	/**
+	 * Old name of `rounded_counts`, kept for as long as /v2 is served: `true` when `rounded_counts`
+	 * names `comments`. Null when there is no count.
+	 */
+	comments_rounded: boolean | null;
+	/** Whether the comments are turned off. Null in a list, and when the page did not say. */
+	comments_disabled: boolean | null;
+	/** Whether the video carries the "Includes paid promotion" label. Null in a list. */
 	paid_promotion: boolean | null;
+	/** The category the uploader chose, such as Entertainment. Null in a list. */
+	category: string | null;
+	/**
+	 * The search tags the uploader gave the video, which the app does not show. Null in a list, and
+	 * empty when there are none.
+	 */
+	tags: Array<string> | null;
+	/**
+	 * The #words in the title and description, not in a translation, without the #. In a list they
+	 * come from the title only.
+	 */
+	hashtags: Array<string>;
+	/**
+	 * The channels the description names, not a translation of it, each by its handle without the @
+	 * or by its UC id. Always empty in a list, which sends no description.
+	 */
+	mentions: Array<string>;
+	/** Link to the video's cover picture. */
+	thumbnail_url: string | null;
+	/**
+	 * The channel that published the video. Null where the list names none, as for a Short in
+	 * search results.
+	 */
+	channel: YouTubeChannelRef | null;
+	/**
+	 * The channels the video credits beside its publisher. Null in a list, and empty when it
+	 * credits none.
+	 */
+	collaborators: Array<YouTubeChannelRef> | null;
+	/**
+	 * The caption tracks viewers can pick. Only the video call has them, so it is null elsewhere,
+	 * and empty when the video offers none.
+	 */
+	captions: Array<YouTubeCaptionTrack> | null;
+	/**
+	 * Set for a live stream. Null for a video that never streamed, and on a video from our saved
+	 * data.
+	 */
+	live: YouTubeLiveDetails | null;
+	/**
+	 * The part of the description a search result prints under the title, cut with "...". Null
+	 * outside a search, and when the result prints none.
+	 */
+	description_snippet: string | null;
+	/**
+	 * The labels YouTube prints on the video, such as "Members only" in a channel's lists, "4K",
+	 * "CC" or "New" in a search and "AI" on its own page. Empty when it has none. Null in
+	 * trending and on a video from our saved data, which show no labels.
+	 */
+	badges: Array<string> | null;
+	/** Whether YouTube plays the video only to signed-in adults. Null in a list. */
+	is_age_restricted: boolean | null;
+	/**
+	 * Whether only the channel's paying members can play the video. In a list, true when YouTube
+	 * marks the video "Members only". Null when the list shows no such mark, which does not prove
+	 * that everyone can play it.
+	 */
+	is_members_only: boolean | null;
+	/** The songs YouTube recognized in the video. Empty when it lists none, and null in a list. */
+	music: Array<YouTubeSong> | null;
+	/**
+	 * The links in the description, each address once and in its order there. They are those of the
+	 * page in English whatever the `language`, since a translation can hold fewer. The hashtags are in
+	 * `hashtags` and the channels it names in `mentions`. Null in a list.
+	 */
+	description_links: Array<YouTubeDescriptionLink> | null;
+	/** The place the channel tagged on the video. Null when it tagged none, and in a list. */
+	location: YouTubePlace | null;
+	/**
+	 * The license YouTube prints when others may reuse the video, "Creative Commons Attribution
+	 * license (reuse allowed)". Null under YouTube's standard license, and in a list.
+	 */
+	license: string | null;
+	/** Every size of the video's cover picture. Null in a list. */
+	thumbnails: Array<YouTubeThumbnailImage> | null;
+	/**
+	 * The title as the channel wrote it, never a translation. A list or a search can show `title`
+	 * in English, and the video call in its `language`. Null in a list.
+	 */
+	original_title: string | null;
+	/**
+	 * The language of the video's own sound, not of a dub, such as `ja` or `pt-BR`. Null when
+	 * YouTube names none, as for music without words, and in a list.
+	 */
+	spoken_language: string | null;
+	/**
+	 * The chapters of the player bar. Only the video call has them, so it is null elsewhere, and
+	 * empty when the video has none.
+	 */
+	chapters: Array<YouTubeChapter> | null;
+	/** Whether YouTube made the chapters itself, not the channel. Null when there are none. */
+	chapters_auto_generated: boolean | null;
+	/**
+	 * The "Most replayed" graph, stretch by stretch in order. Null outside the video call, and
+	 * empty when YouTube shows no graph, as on a video with few views.
+	 */
+	most_replayed: Array<YouTubeReplayedStretch> | null;
+	/** The products the channel tagged. Null outside the video call, and empty when it tagged none. */
+	products: Array<YouTubeProduct> | null;
+	/**
+	 * Whether YouTube sells the video, as it does films and shows. A members-only video is not
+	 * sold and reads false. Null when we could not see it from the country we read from, and in a
+	 * list.
+	 */
+	is_paid: boolean | null;
+	/**
+	 * The ways to buy or rent the video. Empty when YouTube does not sell it. Null when we could
+	 * not see them from the country we read from, and in a list.
+	 */
+	purchase_options: Array<YouTubePurchaseOption> | null;
+	/**
+	 * The links the channel put on the video. Null outside the video call, and empty when there are
+	 * none.
+	 */
+	cards: Array<YouTubeVideoCard> | null;
+	/**
+	 * What the channel shows over the last seconds. Null outside the video call, and empty when it
+	 * shows nothing.
+	 */
+	end_screen: Array<YouTubeEndScreenItem> | null;
+	/**
+	 * The languages the video can be heard in. Null outside the video call, and empty when it has
+	 * only its own sound.
+	 */
+	audio_tracks: Array<YouTubeAudioTrack> | null;
+	/**
+	 * The album the description names for a music video. Null outside the video call, and when it
+	 * names none.
+	 */
+	album: YouTubeAlbumCard | null;
+	/**
+	 * The game the description names for a gaming video. Null outside the video call, and when it
+	 * names none.
+	 */
+	game: YouTubeGameCard | null;
+	/**
+	 * The people YouTube names under "People mentioned", from the page in English whatever the
+	 * `language`. Null outside the video call, and empty when it names none.
+	 */
+	people_mentioned: Array<YouTubeVideoPerson> | null;
+	/**
+	 * The summary YouTube's AI wrote of the video. Null outside the video call, and when YouTube
+	 * shows none.
+	 */
+	ai_summary: string | null;
+	/** Whether the video carries YouTube's "Made with AI" note. Null outside the video call. */
+	made_with_ai: boolean | null;
+	/**
+	 * Whether the video carries YouTube's "Auto-dubbed" note, so some of its languages were made by
+	 * a machine. Null outside the video call.
+	 */
+	is_auto_dubbed: boolean | null;
+	/**
+	 * The notes of the "How this was made" section, in YouTube's words. Null outside the video
+	 * call, and empty when there are none.
+	 */
+	how_this_was_made: Array<YouTubeMakingNote> | null;
+	/**
+	 * The line YouTube prints above the title, such as "#53 global top music video". Null outside
+	 * the video call, and when the line is missing or holds only hashtags or a place.
+	 */
+	label: string | null;
+	/**
+	 * The best picture quality offered, such as 2160p or 1080p60. Null outside the video call, and
+	 * when YouTube sent no stream, as while a stream is live.
+	 */
+	max_quality: string | null;
+	/**
+	 * Whether YouTube counts the video as fit for all ages. Null in a list, and when the page did
+	 * not say.
+	 */
+	is_family_safe: boolean | null;
+	/**
+	 * Whether the video opens only by its link and shows in no list. Null in a list, and when the
+	 * page did not say.
+	 */
+	is_unlisted: boolean | null;
+	/** Whether other sites may show the video in their pages. Null outside the video call. */
+	is_embeddable: boolean | null;
+	/**
+	 * The countries the video plays in, as two-letter codes. Null in a list, and when the page did
+	 * not say.
+	 */
+	available_countries: Array<string> | null;
+	/**
+	 * Whom a teaching video is for, as its uploader chose, such as Beginner. Null in a list, and
+	 * empty when the uploader chose none.
+	 */
+	educational_levels: Array<string> | null;
+	/**
+	 * YouTube's words for why the video cannot be played, such as "This live stream recording is
+	 * not available." Null outside the video call, and when it plays.
+	 */
+	unplayable_reason: string | null;
+	/**
+	 * The sound a Short plays, which only YouTube's Shorts player names. A list read with
+	 * `include_extras` opens its Shorts there. The video call reads the watch page, so its `sound` is
+	 * null for every Short. Null too when the player shows no sound.
+	 */
+	sound: YouTubeSound | null;
+	/**
+	 * Whether a Short carries the "Earns commission" label, so its tagged products pay the channel.
+	 * Only a Short read with `include_extras` has it, so it is null elsewhere.
+	 */
+	earns_commission: boolean | null;
+	/**
+	 * The video a Short links to with a button. Null when it links to none, and wherever `sound` is
+	 * null.
+	 */
+	linked_video: YouTubeLinkedVideo | null;
+};
+
+/** A link the channel put on the video, shown as a card in the player and the description. */
+export type YouTubeVideoCard = {
+	/** What the card opens. */
+	kind: Opens;
+	/** YouTube's id of the video, playlist or channel. Null for a website. */
+	id: string | null;
+	/** Link to what the card opens. */
+	url: string | null;
+	/** The card's title. */
+	title: string | null;
+	/** The line under the title, such as a website's address or a channel's name. */
+	text: string | null;
+	/** Link to the card's picture. */
+	image_url: string | null;
+};
+
+/** A person YouTube names in the video's description panel. */
+export type YouTubeVideoPerson = {
+	/** The person's name. */
+	name: string | null;
+	/** What YouTube says the person is, such as a job. Null when it says nothing. */
+	description: string | null;
+	/** Link to the person's picture. Null when YouTube shows none. */
+	image_url: string | null;
+};
+
+/** A video's paid promotion label and the sponsors we found in its words. */
+export type YouTubeVideoSponsors = {
+	/** YouTube's id of the video. */
+	video_id: string;
+	/**
+	 * Whether the video carries the "Includes paid promotion" label. Null when the page did not
+	 * say.
+	 */
+	paid_promotion: boolean | null;
+	/** The sponsors we found, the surest first. Empty when we found none. */
 	sponsors: Array<YouTubeSponsorMention>;
+};
+
+/** A video's caption track in one language as a subtitle file. */
+export type YouTubeVideoSubtitles = {
+	/** YouTube's id of the video. */
+	video_id: string;
+	/** The track's language code, such as en. */
+	language: string | null;
+	/** YouTube's name for the track, such as "English (auto-generated)". */
+	language_name: string | null;
+	/** Whether YouTube's speech recognition wrote it. Null when the read did not say. */
+	is_auto_generated: boolean | null;
+	/**
+	 * `srt` for a SubRip file, `vtt` for a WebVTT file, and `txt` for the words alone, one
+	 * stretch of speech a line.
+	 */
+	format: 'srt' | 'vtt' | 'txt';
+	/** The whole file as text. Save it as it is with the ending `format` names. */
+	content: string;
+	/** Every caption track the video offers, this one included. */
+	captions: Array<YouTubeCaptionTrack> | null;
 };
 
 /** A video's caption track in one language as timed segments and joined text. */
 export type YouTubeVideoTranscript = {
+	/** YouTube's id of the video. */
 	video_id: string;
+	/**
+	 * The code of the caption track, such as en or en-US. It can differ from the code you sent when
+	 * the video has only a track of the same base language.
+	 */
 	language: string | null;
+	/**
+	 * YouTube's name for the track, such as "English (auto-generated)". Null on a transcript from
+	 * our saved data.
+	 */
 	language_name: string | null;
+	/** Whether YouTube's speech recognition wrote it. Null when the read did not say. */
 	is_auto_generated: boolean | null;
+	/** The whole transcript as one text. */
 	text: string | null;
+	/** Words in `text`, split at spaces, so Japanese and Chinese, which use few, count low. */
 	word_count: number | null;
+	/** The transcript in order, one entry per stretch of speech with its time. */
 	segments: Array<YouTubeTranscriptSegment>;
+	/** `false` when a segment has no end time. */
 	segments_complete: boolean | null;
+	/**
+	 * Each word with its start, read with `word_times=true`. Null without it and on a transcript
+	 * from our saved data, and empty on a track a person wrote, whose lines alone have times.
+	 */
+	words: Array<YouTubeTranscriptWord> | null;
+	/**
+	 * Every caption track the video offers, this one included. Send one's code as `language` to
+	 * read it. Null on a transcript from our saved data.
+	 */
 	captions: Array<YouTubeCaptionTrack> | null;
+	/** Null today. */
+	source: ('captions' | 'speech') | null;
+	/** Null today. */
+	duration_s: number | null;
+	/** Null today. */
+	has_speech: boolean | null;
 };
 
-/** A crawl job as `jobs.get` answers it. A list whose count is past what one call answers runs as one, which the answer names in `jobs`. */
+export type _MentionKind = 'member' | 'company' | 'showcase' | 'school';
+
+/** A crawl job as `jobs.get` answers it. It reads the rest of a list whose count is past what one call answers, and the answer names it in `jobs`. */
 export type JobAnswer = {
+	/** What the call answers. */
 	data: {
+		/** The id of the job, which the other job calls take as `job_id`. */
 		batch_id: string;
-		status: 'queued' | 'running' | 'payment_required' | 'ready' | 'failed';
+		/** `running` until the job ends, `payment_required` when the balance does not cover it, `ready` when the results can be read, and `failed` when it ended with none, a cancel included. */
+		status: 'running' | 'payment_required' | 'ready' | 'failed';
+		/** Where to check the job, which is free. */
 		status_url: string;
+		/** Where to read the job's results. */
 		results_url: string;
+		/** What the job costs, in US dollars with a `$`. `$0.0000` while it is running. */
 		cost: string;
+		/** How many distinct items the job read. Null until it ends. */
 		item_count: number | null;
 		/** The items the job asked for, as `asked` on a v2 list part, so an `item_count` below it means the list came back short. Null until the job first reads, and when it named no count, such as a read back to a date. */
 		asked: number | null;
-		/** Null unless failed. A failed target carries its own code; incomplete_result appears only when it has none and pages of the result are missing. profile_not_found, post_not_found, upstream_not_found or not_found: the target does not exist or is not visible. A web page that answered 404 or 410 reads not_found, as a sync call answers it. account_unavailable: the account exists, but the platform does not show it to the public (private, restricted or hidden), the same code a sync call answers; results answer 403. Retrying will not change the result until the account changes. not_cached: cached=cache_only found no saved read. incomplete_result: pages of the result are missing; results answer 502. target_tls_failed, target_refused, target_unreachable or target_unavailable: the target site of a web job failed the read, the same code a sync call answers; results answer 424. post_gated: Instagram shows the post only to signed-in readers, the same code a sync call answers; results answer 424. note_not_in_feed: Xiaohongshu opens a note only after an Explore feed answer listed it, so take the note from a recent Explore feed answer, the same code a sync call answers; results answer 400. scrape_blocked: the platform blocked the read, the same code a sync call answers; retry later with a new job. capacity_exhausted: the read could not run, and source_paused: the source is paused, the same codes a sync call answers; results answer 503; retry later with a new job. temporarily_unavailable: the target could not be read for now; results answer 503; retry later with a new job. result_item_too_large: one result is too large for the selected mode. result_snapshot_missing or result_snapshot_corrupt: the retained result of a paid job is unavailable, and its charge is refunded; if it becomes available again, a later results read returns it and charges the job again. crawler_submit_400, crawler_submit_404 or crawler_submit_422: the job request was refused before any read. crawler_job_failed: any other failure; the same job is not expected to succeed if resubmitted. cancelled: the job was cancelled with POST /v1/jobs/{job_id}/cancel. A job cancelled or failed while it ran bills the distinct items results_url answered while it ran, and nothing more. To keep its items, read results_url with partial reads before you cancel; once it stops, results_url answers its error. result_snapshot_missing and result_snapshot_corrupt follow a charge, and that charge is refunded. */
+		/** Null unless failed. A failed target carries its own code; incomplete_result appears only when it has none and pages of the result are missing. profile_not_found, post_not_found, upstream_not_found or not_found: the target does not exist, is not visible, or has nothing the call reads, such as a post with no video. A web page that answered 404 or 410 reads not_found, as a sync call answers it. no_captions: the video has no captions in the language you asked for, or none at all, the same code a sync call answers; results answer 404. account_unavailable: the account exists, but the platform does not show it or its posts to the public (private, restricted, hidden or suspended), the same code a sync call answers; results answer 403. Retrying will not change the result until the account changes. members_only: the video is for its channel's paying members only, the same code a sync call answers; results answer 403. search_refused: the platform does not search the words, the same code a sync call answers; results answer 404. Try other words, such as the plural. not_cached: cached=cache_only found no saved read. invalid_cursor: the cursor is not from its list, or it expired, the same code a sync call answers; results answer 400. incomplete_result: pages of the result are missing; results answer 502. target_tls_failed, target_refused, target_unreachable or target_unavailable: the target site of a web job failed the read, the same code a sync call answers; results answer 424. response_too_large: the page or file is larger than one read takes, the same code a sync call answers; results answer 413. list_search_limited: Instagram shortens the followers or following list and does not search it, the same code a sync call answers; results answer 403. post_gated: Instagram shows the post only to signed-in readers, the same code a sync call answers; results answer 424. scrape_blocked: the platform blocked the read, the same code a sync call answers; retry later with a new job. capacity_exhausted: the read could not run, and source_paused: the read is temporarily unavailable, the same codes a sync call answers; results answer 503; retry later with a new job. profile_unreadable: an email search could not read the account, the same code a sync call answers; results answer 503; retry later with a new job. temporarily_unavailable: the target could not be read for now; results answer 503; retry later with a new job. result_item_too_large: one result is too large for the selected mode. result_snapshot_missing or result_snapshot_corrupt: the retained result of a paid job is unavailable, and its charge is refunded; if it becomes available again, a later results read returns it and charges the job again. crawler_submit_400, crawler_submit_404 or crawler_submit_422: the job request was refused before any read. crawler_job_failed: any other failure; the same job is not expected to succeed if resubmitted. cancelled: the job was cancelled with POST /v1/jobs/{job_id}/cancel. A job cancelled or failed while it ran bills the distinct items results_url answered while it ran, and nothing more. To keep its items, read results_url with partial reads before you cancel; once it stops, results_url answers its error. result_snapshot_missing and result_snapshot_corrupt follow a charge, and that charge is refunded. */
 		error: string | null;
 		/** Null unless the job failed temporarily_unavailable because the read was closed for every caller. Then it is when the read opens again, and the response carries the same time as a Retry-After header in seconds. Submit a new job after it. */
 		retry_at: string | null;
@@ -2198,35 +12461,51 @@ export type JobAnswer = {
 		failed_count: number;
 		/** What an open job of one target has read so far, or null before its first read and once it ends. A followers or following read takes up to 19 pages per day from one source, and a longer walk moves on to the next source instead of stopping. When every source has used its pages, the job waits with what it read, waiting_since says since when, and resumes_at says when it reads again. Its results_url answers those pages while it waits, unless get_raw was true at submission, whose native pages it answers only once the job ends. The job goes on from where it stopped, and it bills each distinct item once, when it ends. A job that waits 24 h in all ends ready with the pages it read, its target stopped `wait_budget` with a `next_cursor`, or fails temporarily_unavailable when it read none. A job cancelled or failed while it ran bills the distinct items results_url answered while it ran, and nothing more. To keep its items, read results_url with partial reads before you cancel; once it stops, results_url answers its error. */
 		progress: {
+			/** Pages read so far. */
 			pages: number;
 			/** Distinct items read so far. */
 			items: number;
+			/** Since when the job waits, in UTC. Null while it reads. */
 			waiting_since: string | null;
+			/** When a waiting job reads again, in UTC. Null while it reads. */
 			resumes_at: string | null;
 		} | null;
 		/** When the job was submitted. */
 		created_at: string;
 		/** When the job started. Null until it starts. */
 		started_at: string | null;
-		/** When the job finished or failed. Null while it is queued or running. */
+		/** When the job finished or failed. Null while it is running. */
 		finished_at: string | null;
 		/** Only on an answer of a job that is not done yet: the milliseconds to wait before the next read, the same wait as the Retry-After header. Read again after it rather than at a fixed pace. */
 		next_poll_ms?: number;
 	};
+	/** What the call cost and where its answer came from. */
 	meta: {
+		/** What the call cost. Checking a job is free. */
 		cost: string;
+		/** The id of this request, also in the `X-Request-Id` header. Quote it when you ask us about a call. */
 		request_id: string;
+		/** The fields we could not read this time, so each is null or empty for that reason and not because the post has none. A later call can answer them. In an answer of several parts each name starts with its part, such as `posts.shares`. Left out when nothing is missing. */
+		fields_not_read?: Array<string>;
 	};
 };
 
 export type JobResults = {
+	/** What the call answers. */
 	data: {
+		/** The id of the job, which the other job calls take as `job_id`. */
 		batch_id: string;
+		/** Send it as `cursor` to read the next part of the results. Null on the last part. */
 		next_cursor: string | null;
+		/** True when this answer ends the results, so nothing is left to read. */
 		complete: boolean;
+		/** One entry per target, in the order you sent them. */
 		results: Array<{
+			/** The place of the target in the job, from 0. */
 			index: number;
+			/** The read that ran, such as `user_feed`. */
 			operation: string;
+			/** The inputs the read ran with. */
 			args: Record<string, unknown>;
 			/** failed: this target failed and error_code names why. A failed target answers the items it read before it failed beside its error_code, and the job bills them as it bills a done target's items. A failed target that read no item costs nothing. */
 			status: 'done' | 'failed';
@@ -2244,90 +12523,112 @@ export type JobResults = {
 			pages?: Array<unknown>;
 		}>;
 	};
+	/** What the call cost and where its answer came from. */
 	meta: {
+		/** What the call cost. Checking a job is free. */
 		cost: string;
+		/** The id of this request, also in the `X-Request-Id` header. Quote it when you ask us about a call. */
 		request_id: string;
+		/** The fields we could not read this time, so each is null or empty for that reason and not because the post has none. A later call can answer them. In an answer of several parts each name starts with its part, such as `posts.shares`. Left out when nothing is missing. */
+		fields_not_read?: Array<string>;
 	};
 };
 
 export type JobCancelled = {
 	/** The job object that GET /v1/jobs/{job_id} returns, after the cancel. */
 	data: {
+		/** The id of the job, which the other job calls take as `job_id`. */
 		batch_id: string;
+		/** Always `failed` after a cancel. */
 		status: 'failed';
+		/** Where to check the job, which is free. */
 		status_url: string;
+		/** Where to read the job's results. */
 		results_url: string;
+		/** What the job costs, in US dollars with a `$`. `$0.0000` while it is running. */
 		cost: string;
+		/** How many distinct items the job read. Null until it ends. */
 		item_count: number | null;
+		/** Always `cancelled`. */
 		error: 'cancelled';
 	} & Record<string, unknown>;
+	/** What the call cost and where its answer came from. */
 	meta: {
+		/** What the call cost. Checking a job is free. */
 		cost: string;
+		/** The id of this request, also in the `X-Request-Id` header. Quote it when you ask us about a call. */
 		request_id: string;
 	};
 };
 
 export type InstagramCreatorResponse = {
+	/** Each part you asked for, under its name. */
 	data: {
-		/** Account details */
+		/** Name, bio, followers, following, links, category and flags. */
 		account?: InstagramProfile | null;
-		/** Posts */
+		/** The latest posts and reels, newest first, with their counts. */
 		posts?: {
-			/** `InstagramPost` of every page walked, in page order, each once. */
+			/** The posts, newest first, each once. */
 			items: Array<InstagramPost>;
 			/** Send it as `cursor`, with `include` naming this list, to read on. */
 			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
 			has_more: boolean;
 			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
 			resumes_at?: string | null;
 			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
 			total?: number | null;
 		} | null;
-		/** Followers */
+		/** The accounts that follow it. Instagram lists nearly all followers of a small account, but only about 50 of many large ones. */
 		followers?: {
 			/** The accounts, each once. */
 			items: Array<InstagramAccount>;
 			/** Send it as `cursor`, with `include` naming this list, to read on. */
 			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
 			has_more: boolean;
 			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
 			resumes_at?: string | null;
 			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
 			total?: number | null;
 		} | null;
-		/** Following */
+		/** The accounts it follows. */
 		following?: {
 			/** The accounts, each once. */
 			items: Array<InstagramAccount>;
 			/** Send it as `cursor`, with `include` naming this list, to read on. */
 			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
 			has_more: boolean;
 			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
 			resumes_at?: string | null;
 			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
 			total?: number | null;
 		} | null;
-		/** Email */
+		/** The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. With no email and a `run.partial_reason`, the search is not finished, because some pages were not read yet. Call again in about 30 seconds or use `email:thorough`. */
 		email?: ContactFindResult | null;
-		/** AI profile */
+		/** Sub-niches, gender, age range, brand safety, how much of the posting is paid brand work, and short summaries, read from cache or made fresh. */
 		ai?: EnrichmentResponseData | null;
-		/** Similar accounts */
+		/** The accounts Instagram suggests next to this one. */
 		similar?: Array<InstagramAccount> | null;
-		/** Tagged posts */
+		/** The posts other accounts tagged it in. */
 		tagged?: {
-			/** `InstagramPost` of every page walked, in page order, each once. */
+			/** The posts, newest first, each once. */
 			items: Array<InstagramPost>;
 			/** Send it as `cursor`, with `include` naming this list, to read on. */
 			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
 			has_more: boolean;
 			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
 			resumes_at?: string | null;
 			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
 			total?: number | null;
 		} | null;
-		/** Story highlights */
+		/** The account's story highlights. A count opens the first ones in Instagram's order and adds their stories, such as `highlights:3`. */
 		highlights?: Array<InstagramHighlight> | null;
-		/** About this account */
+		/** The stories up now, each with its file, times, mentions and link. */
+		stories?: Array<InstagramStory> | null;
+		/** Join date, country and former usernames. */
 		about?: InstagramAbout | null;
 	};
 	meta: V2Meta;
@@ -2336,6 +12637,7 @@ export type InstagramCreatorResponse = {
 	/** Present when a list’s count is past what one call answers. The list in `data` holds the items this call answered, and each job here reads the rest of its `part`. */
 	jobs?: Array<
 		V2Job & {
+			/** The list the job reads the rest of, as `include` names it. */
 			part: string;
 		}
 	>;
@@ -2343,30 +12645,32 @@ export type InstagramCreatorResponse = {
 
 /** The parts of `/v2/instagram/creator` to read, each by its own option. */
 export interface InstagramCreatorParts {
-	/** Account details: Name, bio, followers, following, links, category and flags. $0.0005. Takes `account:raw`. Default. `true` reads it, and `'post_count'` sets how. */
+	/** Account details: Name, bio, followers, following, links, category and flags. $0.0001. Takes `account:raw`. Default. `true` reads it, and `'post_count'` sets how. */
 	account?: boolean | 'post_count';
-	/** Posts: The latest posts and reels, newest first, with their counts. $0.166666 per 1,000 distinct posts. With no count it reads 20 posts (about 17 s); a call answers up to 297 (about 75 s) and runs a larger count as a job. Takes `posts_since` and `posts_until`. Takes `posts:raw`. Default. `true` reads its default count, and a number reads that many. */
+	/** Posts: The latest posts and reels, newest first, with their counts. $0.17 per 1,000 distinct posts. With no count it reads 20 posts (about 17 s); a call answers up to 297 (about 75 s) and runs a larger count as a job. Takes `posts_since` and `posts_until`. Takes `posts:raw`. Default. `true` reads its default count, and a number reads that many. */
 	posts?: boolean | number;
-	/** Followers: The accounts that follow it. Instagram lists about 50 followers of a large account and all of a smaller one. $0.50 per 1,000 distinct followers. With no count it reads 50 followers (about 38 s); a call answers up to 483 (about 288 s) and runs a larger count as a job. On a small list, a later page can repeat accounts an earlier page returned. A /v1 call bills every row it returns, repeats included. A v2 call with a count returns and bills each account once, also in the job that reads on after the call. Takes `followers:raw`. `true` reads its default count, and a number reads that many. */
+	/** Followers: The accounts that follow it. Instagram lists nearly all followers of a small account, but only about 50 of many large ones. $0.40 per 1,000 distinct followers, at least 50 a call. With no count it reads 50 followers (about 38 s); a call answers up to 483 (about 288 s) and runs a larger count as a job. On a small list, a later page can repeat accounts an earlier page returned. A /v1 call bills every row it returns, repeats included. A v2 call with a count returns and bills each account once, also in the job that reads on after the call. Takes `followers:raw`. `true` reads its default count, and a number reads that many. */
 	followers?: boolean | number;
-	/** Following: The accounts it follows. $0.25 per 1,000 distinct accounts. With no count it reads 50 accounts (about 25 s); a call answers up to 1,081 (about 288 s) and runs a larger count as a job. On a small list, a later page can repeat accounts an earlier page returned. A /v1 call bills every row it returns, repeats included. A v2 call with a count returns and bills each account once, also in the job that reads on after the call. Takes `following:raw`. `true` reads its default count, and a number reads that many. */
+	/** Following: The accounts it follows. $0.20 per 1,000 distinct accounts, at least 50 a call. With no count it reads 50 accounts (about 25 s); a call answers up to 1,081 (about 288 s) and runs a larger count as a job. On a small list, a later page can repeat accounts an earlier page returned. A /v1 call bills every row it returns, repeats included. A v2 call with a count returns and bills each account once, also in the job that reads on after the call. Takes `following:raw`. `true` reads its default count, and a number reads that many. */
 	following?: boolean | number;
-	/** Email: The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. $0.0200. `true` reads it, and `'fast'` or `'thorough'` sets how. */
+	/** Email: The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. With no email and a `run.partial_reason`, the search is not finished, because some pages were not read yet. Call again in about 30 seconds or use `email:thorough`. $0.0200. `true` reads it, and `'fast'` or `'thorough'` sets how. */
 	email?: boolean | 'fast' | 'thorough';
-	/** AI profile: Niche, audience, brand fit and a summary, read from cache or made fresh. $0.0500. `true` reads it. */
+	/** AI profile: Sub-niches, gender, age range, brand safety, how much of the posting is paid brand work, and short summaries, read from cache or made fresh. $0.0500. `true` reads it. */
 	ai?: boolean;
 	/** Similar accounts: The accounts Instagram suggests next to this one. $0.0001. Takes `similar:raw`. `true` reads it. */
 	similar?: boolean;
-	/** Tagged posts: The posts other accounts tagged it in. $0.071428 per 1,000 distinct posts. With no count it reads 20 posts (about 11 s); a call answers up to 693 (about 173 s) and runs a larger count as a job. Takes `tagged:raw`. `true` reads its default count, and a number reads that many. */
+	/** Tagged posts: The posts other accounts tagged it in. $0.096 per 1,000 distinct posts, at least 50 a call. With no count it reads 20 posts (about 11 s); a call answers up to 693 (about 173 s) and runs a larger count as a job. Takes `tagged:raw`. `true` reads its default count, and a number reads that many. */
 	tagged?: boolean | number;
-	/** Story highlights: The account's story highlights. $0.0001. Takes `highlights:raw`. `true` reads it. */
-	highlights?: boolean;
+	/** Story highlights: The account's story highlights. A count opens the first ones in Instagram's order and adds their stories, such as `highlights:3`. $0.0001, and $0.0100 for each of the highlights a count opens. Takes `highlights:raw`. `true` reads it, and a number also opens that many of its rows, each at its own price. */
+	highlights?: boolean | number;
+	/** Current stories: The stories up now, each with its file, times, mentions and link. $0.0100. Takes `stories:raw`. `true` reads it. */
+	stories?: boolean;
 	/** About this account: Join date, country and former usernames. $0.0100. Takes `about:raw`. `true` reads it. */
 	about?: boolean;
 }
 
 export type InstagramCreatorRawPart =
-	'account' | 'posts' | 'followers' | 'following' | 'similar' | 'tagged' | 'highlights' | 'about';
+	'account' | 'posts' | 'followers' | 'following' | 'similar' | 'tagged' | 'highlights' | 'stories' | 'about';
 
 export type InstagramCreatorListPart = 'posts' | 'followers' | 'following' | 'tagged';
 
@@ -2385,7 +12689,17 @@ export interface InstagramCreatorOptions extends InstagramCreatorParts {
 		| Cached
 		| {
 				readonly [
-					K in 'account' | 'posts' | 'followers' | 'following' | 'email' | 'similar' | 'tagged' | 'highlights' | 'about'
+					K in
+						| 'account'
+						| 'posts'
+						| 'followers'
+						| 'following'
+						| 'email'
+						| 'similar'
+						| 'tagged'
+						| 'highlights'
+						| 'stories'
+						| 'about'
 				]?: Cached;
 		  };
 	/** A comma list of files to save for the included parts: `profile_picture`, `thumbnail`, `image`, `video`. Each item links its saved files under `files`. Each saved file’s link stops working at the Unix time in its `e` parameter, so download the files you keep. Leave this parameter out to use the platform links instead. */
@@ -2397,13 +12711,27 @@ export interface InstagramCreatorOptions extends InstagramCreatorParts {
 		| ReadonlyArray<'profile_picture' | 'thumbnail' | 'image' | 'video'>;
 	/** The `next_cursor` of an earlier answer, with `include` naming that one list. */
 	cursor?: string;
+	/** For `account`. The account's numeric id, such as 787132 for natgeo, from the id field of an earlier profile read. With it the read makes one Instagram request instead of two. If the id now belongs to another account, the read goes by handle. */
+	account_ig_id?: string;
 	/** Keep `posts` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
 	posts_since?: DateInput;
-	/** Keep `posts` to items on or before this date; `2025-09-30` covers that whole day in UTC. */
+	/** Keep `posts` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
 	posts_until?: DateInput;
-	/** How `posts` reads. `fast` reads page 1 logged out, in about 2 s. On that page `likes` and `comments` count Instagram alone, without Facebook crosspost counts, and these fields answer null: `facebook_likes`, `facebook_comments`, `shares`, `reposts`, `location`, `audio`, `alt_text`, `caption_edited`, `ai_label`, `video_duration`, `largest_video` and `paid_partners`. `views` and `is_pinned` stay. On pages after the first, `comments` is null and `posted_at` comes from the post’s media id. An account Instagram hides from logged-out visitors fails with 403. Left out, every field is read, and page 1 can wait longer when many calls run at once. The price is the same. */
+	/** How `posts` reads. `fast` reads page 1 logged out, so it never waits for a signed-in account. Use it to read many accounts at once. Captions, times, media, `coauthors`, `tagged`, `views`, `likes` and `comments` come as in a full read, but `likes` can run behind for a post's first two days. `facebook_comments`, `shares`, `reposts`, `location`, `audio`, `product_tags`, `caption_edited`, `liked_by`, `combined_views`, `linked_reels`, `camera_glasses` and `camera_glasses_model` answer null, as does `latest_story_at` in `owner`, and `facebook_likes` does on most posts. `is_pinned` can be null on a post that is not pinned. `paid_partners` is an empty list, also on a paid partnership. Pages after the first also answer `comments`, `video_duration`, `largest_video`, `is_paid_partnership`, `paid_partners`, `original_width` and `original_height` null, and their `posted_at` comes from the post's media id. An account Instagram hides from logged-out visitors fails with 403. Left out, every field is read, and page 1 can wait longer when many calls run at once, so send `fast` for a list of accounts. */
 	posts_speed?: 'fast';
-	/** An HTTPS URL that gets one POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. */
+	/** For `posts`. Keep only posts with at least this many likes. A post that hides its likes is left out. So is one whose likes were not read, and `fields_not_read` then names `likes`. After about 8 seconds a live call answers the posts it found, fewer than asked or none, with a cursor to read on. */
+	posts_min_likes?: number;
+	/** For `posts`. Keep only posts with at most this many likes. A post that hides its likes is left out. So is one whose likes were not read, and `fields_not_read` then names `likes`. After about 8 seconds a live call answers the posts it found, fewer than asked or none, with a cursor to read on. */
+	posts_max_likes?: number;
+	/** For `posts`. `true` leaves out the posts the listed account pinned to the top of its profile. `is_pinned` tells whether the post's owner pinned it, so the two can differ on a post with a co-author. A post that does not say whether it is pinned stays, and `fields_not_read` then names `is_pinned`. Default `false`. */
+	posts_exclude_pinned?: boolean;
+	/** For `posts`. The id, shortcode or link of a post you already hold. The list answers and bills only the posts Instagram lists above it, and ends there, also when that post was deleted. An older post pinned to the top is left out and does not end the list. An older post that reached the profile later, such as a collab accepted after it, stays. Send it again with `cursor`. */
+	posts_stop_at_id?: string;
+	/** For `followers`. Return only the accounts in this list that match this text, as the Search field in Instagram's own list does. Send a whole username to look for one account. Instagram also returns longer usernames and names that match, so compare each row's username with yours. */
+	followers_query?: string;
+	/** For `following`. Return only the accounts in this list that match this text, as the Search field in Instagram's own list does. Send a whole username to look for one account. Instagram also returns longer usernames and names that match, so compare each row's username with yours. */
+	following_query?: string;
+	/** An HTTPS URL that gets a POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. This call takes no `Idempotency-Key`, so sending it again is a new call: it is charged again and starts its own jobs. */
 	callback_url?: string;
 	/** The `Authorization` header of the POST to `callback_url`, such as `Bearer <your secret>`. The client sends it in the `Callback-Authorization` header, never in the URL. */
 	callback_authorization?: string;
@@ -2413,24 +12741,26 @@ export interface InstagramCreatorOptions extends InstagramCreatorParts {
 
 /** The `data` of a `/v2/instagram/creator` answer: each part you asked for under its key, null when it failed. */
 export interface InstagramCreatorData {
-	/** Account details: Name, bio, followers, following, links, category and flags. $0.0005. Takes `account:raw`. Default. */
+	/** Account details: Name, bio, followers, following, links, category and flags. $0.0001. Takes `account:raw`. Default. */
 	account?: InstagramProfile | null;
-	/** Posts: The latest posts and reels, newest first, with their counts. $0.166666 per 1,000 distinct posts. With no count it reads 20 posts (about 17 s); a call answers up to 297 (about 75 s) and runs a larger count as a job. Takes `posts_since` and `posts_until`. Takes `posts:raw`. Default. */
+	/** Posts: The latest posts and reels, newest first, with their counts. $0.17 per 1,000 distinct posts. With no count it reads 20 posts (about 17 s); a call answers up to 297 (about 75 s) and runs a larger count as a job. Takes `posts_since` and `posts_until`. Takes `posts:raw`. Default. */
 	posts?: Page<InstagramPost> | null;
-	/** Followers: The accounts that follow it. Instagram lists about 50 followers of a large account and all of a smaller one. $0.50 per 1,000 distinct followers. With no count it reads 50 followers (about 38 s); a call answers up to 483 (about 288 s) and runs a larger count as a job. On a small list, a later page can repeat accounts an earlier page returned. A /v1 call bills every row it returns, repeats included. A v2 call with a count returns and bills each account once, also in the job that reads on after the call. Takes `followers:raw`. */
+	/** Followers: The accounts that follow it. Instagram lists nearly all followers of a small account, but only about 50 of many large ones. $0.40 per 1,000 distinct followers, at least 50 a call. With no count it reads 50 followers (about 38 s); a call answers up to 483 (about 288 s) and runs a larger count as a job. On a small list, a later page can repeat accounts an earlier page returned. A /v1 call bills every row it returns, repeats included. A v2 call with a count returns and bills each account once, also in the job that reads on after the call. Takes `followers:raw`. */
 	followers?: Page<InstagramAccount> | null;
-	/** Following: The accounts it follows. $0.25 per 1,000 distinct accounts. With no count it reads 50 accounts (about 25 s); a call answers up to 1,081 (about 288 s) and runs a larger count as a job. On a small list, a later page can repeat accounts an earlier page returned. A /v1 call bills every row it returns, repeats included. A v2 call with a count returns and bills each account once, also in the job that reads on after the call. Takes `following:raw`. */
+	/** Following: The accounts it follows. $0.20 per 1,000 distinct accounts, at least 50 a call. With no count it reads 50 accounts (about 25 s); a call answers up to 1,081 (about 288 s) and runs a larger count as a job. On a small list, a later page can repeat accounts an earlier page returned. A /v1 call bills every row it returns, repeats included. A v2 call with a count returns and bills each account once, also in the job that reads on after the call. Takes `following:raw`. */
 	following?: Page<InstagramAccount> | null;
-	/** Email: The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. $0.0200. */
+	/** Email: The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. With no email and a `run.partial_reason`, the search is not finished, because some pages were not read yet. Call again in about 30 seconds or use `email:thorough`. $0.0200. */
 	email?: ContactFindResult | null;
-	/** AI profile: Niche, audience, brand fit and a summary, read from cache or made fresh. $0.0500. */
+	/** AI profile: Sub-niches, gender, age range, brand safety, how much of the posting is paid brand work, and short summaries, read from cache or made fresh. $0.0500. */
 	ai?: EnrichmentResponseData | null;
 	/** Similar accounts: The accounts Instagram suggests next to this one. $0.0001. Takes `similar:raw`. */
 	similar?: Array<InstagramAccount> | null;
-	/** Tagged posts: The posts other accounts tagged it in. $0.071428 per 1,000 distinct posts. With no count it reads 20 posts (about 11 s); a call answers up to 693 (about 173 s) and runs a larger count as a job. Takes `tagged:raw`. */
+	/** Tagged posts: The posts other accounts tagged it in. $0.096 per 1,000 distinct posts, at least 50 a call. With no count it reads 20 posts (about 11 s); a call answers up to 693 (about 173 s) and runs a larger count as a job. Takes `tagged:raw`. */
 	tagged?: Page<InstagramPost> | null;
-	/** Story highlights: The account's story highlights. $0.0001. Takes `highlights:raw`. */
+	/** Story highlights: The account's story highlights. A count opens the first ones in Instagram's order and adds their stories, such as `highlights:3`. $0.0001, and $0.0100 for each of the highlights a count opens. Takes `highlights:raw`. */
 	highlights?: Array<InstagramHighlight> | null;
+	/** Current stories: The stories up now, each with its file, times, mentions and link. $0.0100. Takes `stories:raw`. */
+	stories?: Array<InstagramStory> | null;
 	/** About this account: Join date, country and former usernames. $0.0100. Takes `about:raw`. */
 	about?: InstagramAbout | null;
 }
@@ -2442,28 +12772,44 @@ export type InstagramCreatorAnswer<O = {}> = SubjectAnswer<
 
 export type InstagramCreatorItemsOptions = Omit<
 	InstagramCreatorOptions,
-	'account' | 'email' | 'ai' | 'similar' | 'highlights' | 'about' | 'cursor' | 'callback_url' | 'callback_authorization'
+	| 'account'
+	| 'email'
+	| 'ai'
+	| 'similar'
+	| 'highlights'
+	| 'stories'
+	| 'about'
+	| 'cursor'
+	| 'callback_url'
+	| 'callback_authorization'
 >;
 
 export type InstagramPostResponse = {
+	/** Each part you asked for, under its name. */
 	data: {
-		/** Post details */
+		/** Caption, counts, media and author. */
 		post?: InstagramPost | null;
-		/** Comments */
+		/** Its comments. */
 		comments?: {
 			/** The comments, newest first, each once. */
 			items: Array<InstagramComment>;
 			/** Send it as `cursor`, with `include` naming this list, to read on. */
 			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
 			has_more: boolean;
 			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
 			resumes_at?: string | null;
 			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
 			total?: number | null;
 		} | null;
-		/** Likers */
+		/** The accounts that liked the post. */
 		likers?: Array<InstagramAccount> | null;
-		/** Stored views */
+		/** How many times the post was shared. `shares` in the post details is null on most posts, because Instagram tells only signed-in readers. Reels answer a count. Photos and carousels answer null, and the part still costs its price. */
+		shares?: {
+			/** How many times the post was shared. Null when Instagram does not say. */
+			shares: number | null;
+		} | null;
+		/** A reel's view count as we last stored it, under `count`, with the time we read it as the part's `fetched_at` in `meta.parts`. A post we hold no view count for answers `not_cached` and is not billed. */
 		views?: {
 			/** The reel's view count as we last stored it. The part's `fetched_at` in `meta.parts` is when we read it, and it is missing when we kept the count with no read time. */
 			count: number;
@@ -2475,6 +12821,7 @@ export type InstagramPostResponse = {
 	/** Present when a list’s count is past what one call answers. The list in `data` holds the items this call answered, and each job here reads the rest of its `part`. */
 	jobs?: Array<
 		V2Job & {
+			/** The list the job reads the rest of, as `include` names it. */
 			part: string;
 		}
 	>;
@@ -2482,17 +12829,19 @@ export type InstagramPostResponse = {
 
 /** The parts of `/v2/instagram/post` to read, each by its own option. */
 export interface InstagramPostParts {
-	/** Post details: Caption, counts, media and author. $0.0009. Default. `true` reads it. */
+	/** Post details: Caption, counts, media and author. $0.0011. Takes `post:raw`. Default. `true` reads it. */
 	post?: boolean;
-	/** Comments: Its comments. $0.03718 per 10,000 distinct comments. With no count it reads 20 comments (about 7 s); a call answers up to 1,577 (about 289 s) and runs a larger count as a job. Takes `comments_since` and `comments_until`. Takes `comments:raw`. Default. `true` reads its default count, and a number reads that many. */
+	/** Comments: Its comments. $0.0031 per 1,000 distinct comments, at least 5 a call. With no count it reads 20 comments (about 7 s); a call answers up to 1,577 (about 289 s) and runs a larger count as a job. Takes `comments_since` and `comments_until`. Takes `comments:raw`. Default. `true` reads its default count, and a number reads that many. */
 	comments?: boolean | number;
 	/** Likers: The accounts that liked the post. $0.0100. Takes `likers:raw`. `true` reads it. */
 	likers?: boolean;
-	/** Stored views: A reel's view count as we last stored it, under `count`, with the time we read it as the part's `fetched_at` in `meta.parts`. A post we hold no view count for answers `not_cached` and is not billed. $0.0005. `true` reads it. */
+	/** Shares: How many times the post was shared. `shares` in the post details is null on most posts, because Instagram tells only signed-in readers. Reels answer a count. Photos and carousels answer null, and the part still costs its price. $0.0100. `true` reads it. */
+	shares?: boolean;
+	/** Stored views: A reel's view count as we last stored it, under `count`, with the time we read it as the part's `fetched_at` in `meta.parts`. A post we hold no view count for answers `not_cached` and is not billed. $0.0001. `true` reads it. */
 	views?: boolean;
 }
 
-export type InstagramPostRawPart = 'comments' | 'likers';
+export type InstagramPostRawPart = 'post' | 'comments' | 'likers';
 
 export type InstagramPostListPart = 'comments';
 
@@ -2507,16 +12856,16 @@ export interface InstagramPostOptions extends InstagramPostParts {
 	/** `true`, or a list of parts, to read those parts as the platform sent them. Each one answers a plain JSON object. */
 	raw?: true | readonly InstagramPostRawPart[];
 	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
-	cached?: Cached | { readonly [K in 'post' | 'comments' | 'likers']?: Cached };
+	cached?: Cached | { readonly [K in 'post' | 'comments' | 'likers' | 'shares']?: Cached };
 	/** A comma list of files to save for the included parts: `thumbnail`, `image`, `video`. Each item links its saved files under `files`. Each saved file’s link stops working at the Unix time in its `e` parameter, so download the files you keep. Leave this parameter out to use the platform links instead. */
 	files?: 'thumbnail' | 'image' | 'video' | ReadonlyArray<'thumbnail' | 'image' | 'video'>;
 	/** The `next_cursor` of an earlier answer, with `include` naming that one list. */
 	cursor?: string;
 	/** Keep `comments` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
 	comments_since?: DateInput;
-	/** Keep `comments` to items on or before this date; `2025-09-30` covers that whole day in UTC. */
+	/** Keep `comments` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
 	comments_until?: DateInput;
-	/** An HTTPS URL that gets one POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. */
+	/** An HTTPS URL that gets a POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. This call takes no `Idempotency-Key`, so sending it again is a new call: it is charged again and starts its own jobs. */
 	callback_url?: string;
 	/** The `Authorization` header of the POST to `callback_url`, such as `Bearer <your secret>`. The client sends it in the `Callback-Authorization` header, never in the URL. */
 	callback_authorization?: string;
@@ -2526,13 +12875,18 @@ export interface InstagramPostOptions extends InstagramPostParts {
 
 /** The `data` of a `/v2/instagram/post` answer: each part you asked for under its key, null when it failed. */
 export interface InstagramPostData {
-	/** Post details: Caption, counts, media and author. $0.0009. Default. */
+	/** Post details: Caption, counts, media and author. $0.0011. Takes `post:raw`. Default. */
 	post?: InstagramPost | null;
-	/** Comments: Its comments. $0.03718 per 10,000 distinct comments. With no count it reads 20 comments (about 7 s); a call answers up to 1,577 (about 289 s) and runs a larger count as a job. Takes `comments_since` and `comments_until`. Takes `comments:raw`. Default. */
+	/** Comments: Its comments. $0.0031 per 1,000 distinct comments, at least 5 a call. With no count it reads 20 comments (about 7 s); a call answers up to 1,577 (about 289 s) and runs a larger count as a job. Takes `comments_since` and `comments_until`. Takes `comments:raw`. Default. */
 	comments?: Page<InstagramComment> | null;
 	/** Likers: The accounts that liked the post. $0.0100. Takes `likers:raw`. */
 	likers?: Array<InstagramAccount> | null;
-	/** Stored views: A reel's view count as we last stored it, under `count`, with the time we read it as the part's `fetched_at` in `meta.parts`. A post we hold no view count for answers `not_cached` and is not billed. $0.0005. */
+	/** Shares: How many times the post was shared. `shares` in the post details is null on most posts, because Instagram tells only signed-in readers. Reels answer a count. Photos and carousels answer null, and the part still costs its price. $0.0100. */
+	shares?: {
+		/** How many times the post was shared. Null when Instagram does not say. */
+		shares: number | null;
+	} | null;
+	/** Stored views: A reel's view count as we last stored it, under `count`, with the time we read it as the part's `fetched_at` in `meta.parts`. A post we hold no view count for answers `not_cached` and is not billed. $0.0001. */
 	views?: {
 		/** The reel's view count as we last stored it. The part's `fetched_at` in `meta.parts` is when we read it, and it is missing when we kept the count with no read time. */
 		count: number;
@@ -2546,53 +12900,128 @@ export type InstagramPostAnswer<O = {}> = SubjectAnswer<
 
 export type InstagramPostItemsOptions = Omit<
 	InstagramPostOptions,
-	'post' | 'likers' | 'views' | 'cursor' | 'callback_url' | 'callback_authorization'
+	'post' | 'likers' | 'shares' | 'views' | 'cursor' | 'callback_url' | 'callback_authorization'
 >;
 
 export type TikTokCreatorResponse = {
+	/** Each part you asked for, under its name. */
 	data: {
-		/** Account details */
+		/** Followers, likes, videos count, bio, links and flags. TikTok names no country for a creator. */
 		account?: TikTokCreator | null;
-		/** Videos */
+		/** The latest videos, newest first, with their counts. */
 		posts?: {
 			/** The videos, newest first, each once. */
 			items: Array<TikTokVideo>;
 			/** Send it as `cursor`, with `include` naming this list, to read on. */
 			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
 			has_more: boolean;
 			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
 			resumes_at?: string | null;
 			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
 			total?: number | null;
 		} | null;
-		/** Followers */
+		/** The accounts that follow it. */
 		followers?: {
 			/** The accounts, each once. */
 			items: Array<TikTokListedAccount>;
 			/** Send it as `cursor`, with `include` naming this list, to read on. */
 			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
 			has_more: boolean;
 			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
 			resumes_at?: string | null;
 			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
 			total?: number | null;
 		} | null;
-		/** Following */
+		/** The accounts it follows. */
 		following?: {
 			/** The accounts, each once. */
 			items: Array<TikTokListedAccount>;
 			/** Send it as `cursor`, with `include` naming this list, to read on. */
 			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
 			has_more: boolean;
 			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
 			resumes_at?: string | null;
 			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
 			total?: number | null;
 		} | null;
-		/** Email */
+		/** The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. With no email and a `run.partial_reason`, the search is not finished, because some pages were not read yet. Call again in about 30 seconds or use `email:thorough`. */
 		email?: ContactFindResult | null;
-		/** Playlists */
+		/** The account's playlists, with each one's video count. */
 		playlists?: Array<TikTokPlaylist> | null;
+		/** The videos it reposted from other accounts. */
+		reposts?: {
+			/** The videos, each once. */
+			items: Array<TikTokVideo>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The stories it has up now. */
+		stories?: {
+			/** The storys, each once. */
+			items: Array<TikTokStory>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The videos of any account whose caption @mentions it, from TikTok's search for its handle, so not every one. */
+		mentions?: {
+			/** The videos, newest first, each once. */
+			items: Array<TikTokVideo>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** Average and median views, average engagement rate, videos a week and the most viewed video, over the videos `posts` answers, so `include` names both, such as `posts:35,stats`. */
+		stats?: TikTokCreatorVideoStats | null;
+		/** Whether it is live now, with the live's title, start, viewers, cover and stream links. Between lives, the title and start are its last live's. */
+		live?: TikTokLive | null;
+		/** Its public collections of saved videos. Most accounts show none and answer an empty list. */
+		collections?: {
+			/** The collections, each once. */
+			items: Array<TikTokCollection>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The videos it liked, the newest like first. Most accounts hide their likes and answer an empty list, with `stopped` `private` in `meta.parts`. */
+		liked?: {
+			/** The videos, each once. */
+			items: Array<TikTokVideo>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The captions as text of each video that `posts` answers, in the language spoken, so `include` names both, such as `posts:35,transcripts`. A video TikTok has no captions for has no entry and bills nothing, and `text` is null, unbilled, where a video's caption file was not read. */
+		transcripts?: Array<TikTokTranscript> | null;
 	};
 	meta: V2Meta;
 	/** Present when a part failed. A failed part is not billed. A part that answered stored data in place of a failed live read is billed as a saved read and is not listed here: its `live_error` in `meta.parts` names the failure. */
@@ -2600,6 +13029,7 @@ export type TikTokCreatorResponse = {
 	/** Present when a list’s count is past what one call answers. The list in `data` holds the items this call answered, and each job here reads the rest of its `part`. */
 	jobs?: Array<
 		V2Job & {
+			/** The list the job reads the rest of, as `include` names it. */
 			part: string;
 		}
 	>;
@@ -2607,23 +13037,51 @@ export type TikTokCreatorResponse = {
 
 /** The parts of `/v2/tiktok/creator` to read, each by its own option. */
 export interface TikTokCreatorParts {
-	/** Account details: Followers, likes, videos count, bio, links and flags. $0.0005. Default. `true` reads it. */
+	/** Account details: Followers, likes, videos count, bio, links and flags. TikTok names no country for a creator. $0.00036. Takes `account:raw`. Default. `true` reads it. */
 	account?: boolean;
-	/** Videos: The latest videos, newest first, with their counts. $0.016692 per 1,000 distinct videos. With no count it reads 20 videos (about 9 s); a call answers up to 1,190 (about 278 s) and runs a larger count as a job. Takes `posts_since` and `posts_until`. Takes `posts:raw`. Default. `true` reads its default count, and a number reads that many. */
+	/** Videos: The latest videos, newest first, with their counts. $0.02 per 1,000 distinct videos, at least 5 a call. With no count it reads 20 videos (about 9 s); a call answers up to 1,190 (about 278 s) and runs a larger count as a job. Takes `posts_since` and `posts_until`. Takes `posts:raw`. Default. `true` reads its default count, and a number reads that many. */
 	posts?: boolean | number;
-	/** Followers: The accounts that follow it. $0.02916 per 10,000 distinct followers. With no count it reads 50 followers (about 5 s); a call answers up to 4,020 (about 290 s) and runs a larger count as a job. Takes `followers:raw`. `true` reads its default count, and a number reads that many. */
+	/** Followers: The accounts that follow it. $0.0023 per 1,000 distinct followers, at least 5 a call. With no count it reads 50 followers (about 5 s); a call answers up to 4,020 (about 290 s) and runs a larger count as a job. Takes `followers:raw`. `true` reads its default count, and a number reads that many. */
 	followers?: boolean | number;
-	/** Following: The accounts it follows. $0.03888 per 10,000 distinct accounts. With no count it reads 50 accounts (about 21 s); a call answers up to 840 (about 286 s) and runs a larger count as a job. Takes `following:raw`. `true` reads its default count, and a number reads that many. */
+	/** Following: The accounts it follows. $0.0027 per 1,000 distinct accounts, at least 5 a call. With no count it reads 50 accounts (about 21 s); a call answers up to 840 (about 286 s) and runs a larger count as a job. Takes `following:raw`. `true` reads its default count, and a number reads that many. */
 	following?: boolean | number;
-	/** Email: The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. $0.0200. `true` reads it, and `'fast'` or `'thorough'` sets how. */
+	/** Email: The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. With no email and a `run.partial_reason`, the search is not finished, because some pages were not read yet. Call again in about 30 seconds or use `email:thorough`. $0.0200. `true` reads it, and `'fast'` or `'thorough'` sets how. */
 	email?: boolean | 'fast' | 'thorough';
 	/** Playlists: The account's playlists, with each one's video count. $0.0001. Takes `playlists:raw`. `true` reads it. */
 	playlists?: boolean;
+	/** Reposts: The videos it reposted from other accounts. $0.022 per 1,000 distinct videos, at least 5 a call. With no count it reads 20 videos (about 5 s); a call answers up to 896 (about 159 s) and runs a larger count as a job. Takes `reposts:raw`. `true` reads its default count, and a number reads that many. */
+	reposts?: boolean | number;
+	/** Stories: The stories it has up now. $0.031 per 1,000 distinct stories. With no count it reads 20 stories (about 4 s); a call answers up to 1,560 (about 289 s) and runs a larger count as a job. Takes `stories:raw`. `true` reads its default count, and a number reads that many. */
+	stories?: boolean | number;
+	/** Mentions: The videos of any account whose caption @mentions it, from TikTok's search for its handle, so not every one. $0.053 per 1,000 distinct videos, at least 5 a call. With no count it reads 20 videos; a call answers up to 700 and runs a larger count as a job. Takes `mentions_since` and `mentions_until`. Takes `mentions:raw`. `true` reads its default count, and a number reads that many. */
+	mentions?: boolean | number;
+	/** Video stats: Average and median views, average engagement rate, videos a week and the most viewed video, over the videos `posts` answers, so `include` names both, such as `posts:35,stats`. Free. `true` reads it. */
+	stats?: boolean;
+	/** Live status: Whether it is live now, with the live's title, start, viewers, cover and stream links. Between lives, the title and start are its last live's. $0.0001. Takes `live:raw`. `true` reads it. */
+	live?: boolean;
+	/** Collections: Its public collections of saved videos. Most accounts show none and answer an empty list. $0.0098 per 1,000 distinct collections, at least 5 a call. With no count it reads 20 collections (about 4 s); a call answers up to 1,900 (about 289 s) and runs a larger count as a job. Takes `collections:raw`. `true` reads its default count, and a number reads that many. */
+	collections?: boolean | number;
+	/** Liked videos: The videos it liked, the newest like first. Most accounts hide their likes and answer an empty list, with `stopped` `private` in `meta.parts`. $0.03 per 1,000 distinct videos, at least 5 a call. With no count it reads 20 videos (about 4 s); a call answers up to 841 (about 113 s) and runs a larger count as a job. Takes `liked:raw`. `true` reads its default count, and a number reads that many. */
+	liked?: boolean | number;
+	/** Video transcripts: The captions as text of each video that `posts` answers, in the language spoken, so `include` names both, such as `posts:35,transcripts`. A video TikTok has no captions for has no entry and bills nothing, and `text` is null, unbilled, where a video's caption file was not read. $0.00058 for each one with text, at most $0.0203 for 35 posts. `true` reads it. */
+	transcripts?: boolean;
 }
 
-export type TikTokCreatorRawPart = 'posts' | 'followers' | 'following' | 'playlists';
+export type TikTokCreatorRawPart =
+	| 'account'
+	| 'posts'
+	| 'followers'
+	| 'following'
+	| 'playlists'
+	| 'reposts'
+	| 'stories'
+	| 'mentions'
+	| 'live'
+	| 'collections'
+	| 'liked';
 
-export type TikTokCreatorListPart = 'posts' | 'followers' | 'following';
+export type TikTokCreatorListPart =
+	'posts' | 'followers' | 'following' | 'reposts' | 'stories' | 'mentions' | 'collections' | 'liked';
 
 /** The options of `/v2/tiktok/creator`: its parts, and how to read them. */
 export interface TikTokCreatorOptions extends TikTokCreatorParts {
@@ -2631,24 +13089,60 @@ export interface TikTokCreatorOptions extends TikTokCreatorParts {
 	handle?: string;
 	/** A link instead of `handle`, read the same way. */
 	url?: string;
-	/** A TikTok secUid, read from our store: 404 not_stored for an account we never read. */
+	/** A TikTok secUid, an answer's `sec_uid`. It stays the same when the handle changes. */
 	sec_uid?: string;
-	/** A TikTok account's numeric user id, an answer's data.id, read from our store: 404 not_stored for an account we never read. */
+	/** A TikTok account's numeric user id, the `id` of an account in an answer. It stays the same when the handle changes. */
 	user_id?: string;
 	/** `true`, or a list of parts, to read those parts as the platform sent them. Each one answers a plain JSON object. */
 	raw?: true | readonly TikTokCreatorRawPart[];
 	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
 	cached?:
-		Cached | { readonly [K in 'account' | 'posts' | 'followers' | 'following' | 'email' | 'playlists']?: Cached };
-	/** A comma list of files to save for the included parts: `profile_picture`, `thumbnail`, `video`. Each item links its saved files under `files`. Each saved file’s link stops working at the Unix time in its `e` parameter, so download the files you keep. Leave this parameter out to use the platform links instead. */
-	files?: 'profile_picture' | 'thumbnail' | 'video' | ReadonlyArray<'profile_picture' | 'thumbnail' | 'video'>;
+		| Cached
+		| {
+				readonly [
+					K in
+						| 'account'
+						| 'posts'
+						| 'followers'
+						| 'following'
+						| 'email'
+						| 'playlists'
+						| 'reposts'
+						| 'stories'
+						| 'mentions'
+						| 'stats'
+						| 'live'
+						| 'collections'
+						| 'liked'
+						| 'transcripts'
+				]?: Cached;
+		  };
+	/** A comma list of files to save for the included parts: `profile_picture`, `thumbnail`, `image`, `video`. Each item links its saved files under `files`. Each saved file’s link stops working at the Unix time in its `e` parameter, so download the files you keep. Leave this parameter out to use the platform links instead. */
+	files?:
+		| 'profile_picture'
+		| 'thumbnail'
+		| 'image'
+		| 'video'
+		| ReadonlyArray<'profile_picture' | 'thumbnail' | 'image' | 'video'>;
 	/** The `next_cursor` of an earlier answer, with `include` naming that one list. */
 	cursor?: string;
 	/** Keep `posts` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
 	posts_since?: DateInput;
-	/** Keep `posts` to items on or before this date; `2025-09-30` covers that whole day in UTC. */
+	/** Keep `posts` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
 	posts_until?: DateInput;
-	/** An HTTPS URL that gets one POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. */
+	/** For `posts`. `latest` lists the newest videos first, `popular` lists the videos TikTok counts as the account's most popular first, and `oldest` lists the first videos first. `since` and `until` need `latest`. Default `latest`. */
+	posts_sort?: 'latest' | 'popular' | 'oldest';
+	/** For `posts`. Keep only videos with at least this many likes. After about 8 seconds a live call answers the videos it found, fewer than asked or none, with a cursor to read on. */
+	posts_min_likes?: number;
+	/** For `posts`. Keep only videos with at most this many likes. After about 8 seconds a live call answers the videos it found, fewer than asked or none, with a cursor to read on. */
+	posts_max_likes?: number;
+	/** For `posts`. `true` leaves out the videos the account pinned to the top of its profile. Default `false`. */
+	posts_exclude_pinned?: boolean;
+	/** Keep `mentions` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
+	mentions_since?: DateInput;
+	/** Keep `mentions` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
+	mentions_until?: DateInput;
+	/** An HTTPS URL that gets a POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. This call takes no `Idempotency-Key`, so sending it again is a new call: it is charged again and starts its own jobs. */
 	callback_url?: string;
 	/** The `Authorization` header of the POST to `callback_url`, such as `Bearer <your secret>`. The client sends it in the `Callback-Authorization` header, never in the URL. */
 	callback_authorization?: string;
@@ -2658,18 +13152,34 @@ export interface TikTokCreatorOptions extends TikTokCreatorParts {
 
 /** The `data` of a `/v2/tiktok/creator` answer: each part you asked for under its key, null when it failed. */
 export interface TikTokCreatorData {
-	/** Account details: Followers, likes, videos count, bio, links and flags. $0.0005. Default. */
+	/** Account details: Followers, likes, videos count, bio, links and flags. TikTok names no country for a creator. $0.00036. Takes `account:raw`. Default. */
 	account?: TikTokCreator | null;
-	/** Videos: The latest videos, newest first, with their counts. $0.016692 per 1,000 distinct videos. With no count it reads 20 videos (about 9 s); a call answers up to 1,190 (about 278 s) and runs a larger count as a job. Takes `posts_since` and `posts_until`. Takes `posts:raw`. Default. */
+	/** Videos: The latest videos, newest first, with their counts. $0.02 per 1,000 distinct videos, at least 5 a call. With no count it reads 20 videos (about 9 s); a call answers up to 1,190 (about 278 s) and runs a larger count as a job. Takes `posts_since` and `posts_until`. Takes `posts:raw`. Default. */
 	posts?: Page<TikTokVideo> | null;
-	/** Followers: The accounts that follow it. $0.02916 per 10,000 distinct followers. With no count it reads 50 followers (about 5 s); a call answers up to 4,020 (about 290 s) and runs a larger count as a job. Takes `followers:raw`. */
+	/** Followers: The accounts that follow it. $0.0023 per 1,000 distinct followers, at least 5 a call. With no count it reads 50 followers (about 5 s); a call answers up to 4,020 (about 290 s) and runs a larger count as a job. Takes `followers:raw`. */
 	followers?: Page<TikTokListedAccount> | null;
-	/** Following: The accounts it follows. $0.03888 per 10,000 distinct accounts. With no count it reads 50 accounts (about 21 s); a call answers up to 840 (about 286 s) and runs a larger count as a job. Takes `following:raw`. */
+	/** Following: The accounts it follows. $0.0027 per 1,000 distinct accounts, at least 5 a call. With no count it reads 50 accounts (about 21 s); a call answers up to 840 (about 286 s) and runs a larger count as a job. Takes `following:raw`. */
 	following?: Page<TikTokListedAccount> | null;
-	/** Email: The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. $0.0200. */
+	/** Email: The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. With no email and a `run.partial_reason`, the search is not finished, because some pages were not read yet. Call again in about 30 seconds or use `email:thorough`. $0.0200. */
 	email?: ContactFindResult | null;
 	/** Playlists: The account's playlists, with each one's video count. $0.0001. Takes `playlists:raw`. */
 	playlists?: Array<TikTokPlaylist> | null;
+	/** Reposts: The videos it reposted from other accounts. $0.022 per 1,000 distinct videos, at least 5 a call. With no count it reads 20 videos (about 5 s); a call answers up to 896 (about 159 s) and runs a larger count as a job. Takes `reposts:raw`. */
+	reposts?: Page<TikTokVideo> | null;
+	/** Stories: The stories it has up now. $0.031 per 1,000 distinct stories. With no count it reads 20 stories (about 4 s); a call answers up to 1,560 (about 289 s) and runs a larger count as a job. Takes `stories:raw`. */
+	stories?: Page<TikTokStory> | null;
+	/** Mentions: The videos of any account whose caption @mentions it, from TikTok's search for its handle, so not every one. $0.053 per 1,000 distinct videos, at least 5 a call. With no count it reads 20 videos; a call answers up to 700 and runs a larger count as a job. Takes `mentions_since` and `mentions_until`. Takes `mentions:raw`. */
+	mentions?: Page<TikTokVideo> | null;
+	/** Video stats: Average and median views, average engagement rate, videos a week and the most viewed video, over the videos `posts` answers, so `include` names both, such as `posts:35,stats`. Free. */
+	stats?: TikTokCreatorVideoStats | null;
+	/** Live status: Whether it is live now, with the live's title, start, viewers, cover and stream links. Between lives, the title and start are its last live's. $0.0001. Takes `live:raw`. */
+	live?: TikTokLive | null;
+	/** Collections: Its public collections of saved videos. Most accounts show none and answer an empty list. $0.0098 per 1,000 distinct collections, at least 5 a call. With no count it reads 20 collections (about 4 s); a call answers up to 1,900 (about 289 s) and runs a larger count as a job. Takes `collections:raw`. */
+	collections?: Page<TikTokCollection> | null;
+	/** Liked videos: The videos it liked, the newest like first. Most accounts hide their likes and answer an empty list, with `stopped` `private` in `meta.parts`. $0.03 per 1,000 distinct videos, at least 5 a call. With no count it reads 20 videos (about 4 s); a call answers up to 841 (about 113 s) and runs a larger count as a job. Takes `liked:raw`. */
+	liked?: Page<TikTokVideo> | null;
+	/** Video transcripts: The captions as text of each video that `posts` answers, in the language spoken, so `include` names both, such as `posts:35,transcripts`. A video TikTok has no captions for has no entry and bills nothing, and `text` is null, unbilled, where a video's caption file was not read. $0.00058 for each one with text, at most $0.0203 for 35 posts. */
+	transcripts?: Array<TikTokTranscript> | null;
 }
 
 export type TikTokCreatorAnswer<O = {}> = SubjectAnswer<
@@ -2679,28 +13189,38 @@ export type TikTokCreatorAnswer<O = {}> = SubjectAnswer<
 
 export type TikTokCreatorItemsOptions = Omit<
 	TikTokCreatorOptions,
-	'account' | 'email' | 'playlists' | 'cursor' | 'callback_url' | 'callback_authorization'
+	| 'account'
+	| 'email'
+	| 'playlists'
+	| 'stats'
+	| 'live'
+	| 'transcripts'
+	| 'cursor'
+	| 'callback_url'
+	| 'callback_authorization'
 >;
 
 export type TikTokVideoResponse = {
+	/** Each part you asked for, under its name. */
 	data: {
-		/** Video details */
+		/** Caption, counts, sound and author. */
 		post?: TikTokVideo | null;
-		/** Comments */
+		/** Its comments. */
 		comments?: {
 			/** The comments, each once. */
 			items: Array<TikTokComment>;
 			/** Send it as `cursor`, with `include` naming this list, to read on. */
 			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
 			has_more: boolean;
 			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
 			resumes_at?: string | null;
 			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
 			total?: number | null;
 		} | null;
-		/** Transcript */
+		/** The video's caption track as text, when TikTok has one. */
 		transcript?: TikTokTranscript | null;
-		/** Related videos */
+		/** The videos TikTok shows next to this one. */
 		related?: Array<TikTokVideo> | null;
 	};
 	meta: V2Meta;
@@ -2709,6 +13229,7 @@ export type TikTokVideoResponse = {
 	/** Present when a list’s count is past what one call answers. The list in `data` holds the items this call answered, and each job here reads the rest of its `part`. */
 	jobs?: Array<
 		V2Job & {
+			/** The list the job reads the rest of, as `include` names it. */
 			part: string;
 		}
 	>;
@@ -2716,17 +13237,17 @@ export type TikTokVideoResponse = {
 
 /** The parts of `/v2/tiktok/post` to read, each by its own option. */
 export interface TikTokVideoParts {
-	/** Video details: Caption, counts, sound and author. $0.0007. Default. `true` reads it. */
+	/** Video details: Caption, counts, sound and author. $0.00059. Takes `post:raw`. Default. `true` reads it. */
 	post?: boolean;
-	/** Comments: Its comments. $0.05637 per 10,000 distinct comments. With no count it reads 20 comments (about 7 s); a call answers up to 1,248 (about 289 s) and runs a larger count as a job. Takes `comments:raw`. Default. `true` reads its default count, and a number reads that many. */
+	/** Comments: Its comments. $0.0067 per 1,000 distinct comments, at least 5 a call. Its replies, read with `comments_replies`, cost $0.014 per 1,000 replies. With no count it reads 20 comments (about 7 s); a call answers up to 1,248 (about 289 s) and runs a larger count as a job. Takes `comments:raw`. Default. `true` reads its default count, and a number reads that many. */
 	comments?: boolean | number;
-	/** Transcript: The video's caption track as text, when TikTok has one. $0.0006. `true` reads it. */
+	/** Transcript: The video's caption track as text, when TikTok has one. $0.00058. Takes `transcript:raw`. `true` reads it. */
 	transcript?: boolean;
-	/** Related videos: The videos TikTok shows next to this one. $0.0003. Takes `related:raw`. `true` reads it. */
+	/** Related videos: The videos TikTok shows next to this one. $0.00023. Takes `related:raw`. `true` reads it. */
 	related?: boolean;
 }
 
-export type TikTokVideoRawPart = 'comments' | 'related';
+export type TikTokVideoRawPart = 'post' | 'comments' | 'transcript' | 'related';
 
 export type TikTokVideoListPart = 'comments';
 
@@ -2740,11 +13261,266 @@ export interface TikTokVideoOptions extends TikTokVideoParts {
 	raw?: true | readonly TikTokVideoRawPart[];
 	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
 	cached?: Cached | { readonly [K in 'post' | 'comments' | 'transcript' | 'related']?: Cached };
-	/** A comma list of files to save for the included parts: `thumbnail`, `video`. Each item links its saved files under `files`. Each saved file’s link stops working at the Unix time in its `e` parameter, so download the files you keep. Leave this parameter out to use the platform links instead. */
-	files?: 'thumbnail' | 'video' | ReadonlyArray<'thumbnail' | 'video'>;
+	/** A comma list of files to save for the included parts: `thumbnail`, `image`, `video`. Each item links its saved files under `files`. Each saved file’s link stops working at the Unix time in its `e` parameter, so download the files you keep. Leave this parameter out to use the platform links instead. */
+	files?: 'thumbnail' | 'image' | 'video' | ReadonlyArray<'thumbnail' | 'image' | 'video'>;
+	/** Read from an address in this country. Optional. A two-letter ISO 3166-1 code such as `US`, `GB` or `KR`, in any case. The call reads through a proxy address in that country, so it answers what a visitor there sees, such as a video shown only in some countries. Left out, the read leaves from any country. The price is the same. It sets where the video's page is read, which answers `post`, `transcript` and `screen_text`. `comments` and `related` read from any country. */
+	region?:
+		| 'AF'
+		| 'AX'
+		| 'AL'
+		| 'DZ'
+		| 'AS'
+		| 'AD'
+		| 'AO'
+		| 'AI'
+		| 'AQ'
+		| 'AG'
+		| 'AR'
+		| 'AM'
+		| 'AW'
+		| 'AU'
+		| 'AT'
+		| 'AZ'
+		| 'BS'
+		| 'BH'
+		| 'BD'
+		| 'BB'
+		| 'BY'
+		| 'BE'
+		| 'BZ'
+		| 'BJ'
+		| 'BM'
+		| 'BT'
+		| 'BO'
+		| 'BA'
+		| 'BW'
+		| 'BV'
+		| 'BR'
+		| 'IO'
+		| 'VG'
+		| 'BN'
+		| 'BG'
+		| 'BF'
+		| 'BI'
+		| 'KH'
+		| 'CM'
+		| 'CA'
+		| 'CV'
+		| 'BQ'
+		| 'KY'
+		| 'CF'
+		| 'TD'
+		| 'CL'
+		| 'CN'
+		| 'CX'
+		| 'CC'
+		| 'CO'
+		| 'KM'
+		| 'CG'
+		| 'CD'
+		| 'CK'
+		| 'CR'
+		| 'CI'
+		| 'HR'
+		| 'CU'
+		| 'CW'
+		| 'CY'
+		| 'CZ'
+		| 'DK'
+		| 'DJ'
+		| 'DM'
+		| 'DO'
+		| 'EC'
+		| 'EG'
+		| 'SV'
+		| 'GQ'
+		| 'ER'
+		| 'EE'
+		| 'SZ'
+		| 'ET'
+		| 'FK'
+		| 'FO'
+		| 'FJ'
+		| 'FI'
+		| 'FR'
+		| 'GF'
+		| 'PF'
+		| 'TF'
+		| 'GA'
+		| 'GM'
+		| 'GE'
+		| 'DE'
+		| 'GH'
+		| 'GI'
+		| 'GR'
+		| 'GL'
+		| 'GD'
+		| 'GP'
+		| 'GU'
+		| 'GT'
+		| 'GG'
+		| 'GN'
+		| 'GW'
+		| 'GY'
+		| 'HT'
+		| 'HM'
+		| 'HN'
+		| 'HK'
+		| 'HU'
+		| 'IS'
+		| 'IN'
+		| 'ID'
+		| 'IR'
+		| 'IQ'
+		| 'IE'
+		| 'IM'
+		| 'IL'
+		| 'IT'
+		| 'JM'
+		| 'JP'
+		| 'JE'
+		| 'JO'
+		| 'KZ'
+		| 'KE'
+		| 'KI'
+		| 'KW'
+		| 'KG'
+		| 'LA'
+		| 'LV'
+		| 'LB'
+		| 'LS'
+		| 'LR'
+		| 'LY'
+		| 'LI'
+		| 'LT'
+		| 'LU'
+		| 'MO'
+		| 'MG'
+		| 'MW'
+		| 'MY'
+		| 'MV'
+		| 'ML'
+		| 'MT'
+		| 'MH'
+		| 'MQ'
+		| 'MR'
+		| 'MU'
+		| 'YT'
+		| 'MX'
+		| 'FM'
+		| 'MD'
+		| 'MC'
+		| 'MN'
+		| 'ME'
+		| 'MS'
+		| 'MA'
+		| 'MZ'
+		| 'MM'
+		| 'NA'
+		| 'NR'
+		| 'NP'
+		| 'NL'
+		| 'NC'
+		| 'NZ'
+		| 'NI'
+		| 'NE'
+		| 'NG'
+		| 'NU'
+		| 'NF'
+		| 'KP'
+		| 'MK'
+		| 'MP'
+		| 'NO'
+		| 'OM'
+		| 'PK'
+		| 'PW'
+		| 'PS'
+		| 'PA'
+		| 'PG'
+		| 'PY'
+		| 'PE'
+		| 'PH'
+		| 'PN'
+		| 'PL'
+		| 'PT'
+		| 'PR'
+		| 'QA'
+		| 'RE'
+		| 'RO'
+		| 'RU'
+		| 'RW'
+		| 'WS'
+		| 'SM'
+		| 'ST'
+		| 'SA'
+		| 'SN'
+		| 'RS'
+		| 'SC'
+		| 'SL'
+		| 'SG'
+		| 'SX'
+		| 'SK'
+		| 'SI'
+		| 'SB'
+		| 'SO'
+		| 'ZA'
+		| 'GS'
+		| 'KR'
+		| 'SS'
+		| 'ES'
+		| 'LK'
+		| 'BL'
+		| 'SH'
+		| 'KN'
+		| 'LC'
+		| 'MF'
+		| 'PM'
+		| 'VC'
+		| 'SD'
+		| 'SR'
+		| 'SJ'
+		| 'SE'
+		| 'CH'
+		| 'SY'
+		| 'TW'
+		| 'TJ'
+		| 'TZ'
+		| 'TH'
+		| 'TL'
+		| 'TG'
+		| 'TK'
+		| 'TO'
+		| 'TT'
+		| 'TN'
+		| 'TR'
+		| 'TM'
+		| 'TC'
+		| 'TV'
+		| 'UM'
+		| 'VI'
+		| 'UG'
+		| 'UA'
+		| 'AE'
+		| 'GB'
+		| 'US'
+		| 'UY'
+		| 'UZ'
+		| 'VU'
+		| 'VA'
+		| 'VE'
+		| 'VN'
+		| 'WF'
+		| 'EH'
+		| 'YE'
+		| 'ZM'
+		| 'ZW';
 	/** The `next_cursor` of an earlier answer, with `include` naming that one list. */
 	cursor?: string;
-	/** An HTTPS URL that gets one POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. */
+	/** For `comments`. Reads the first replies under each comment, up to this many a comment, as its `replies_items`. These replies are billed too, at the price `include` names. A comment with no replies answers an empty list and costs nothing more, and one whose replies we could not read holds null, with the reason in `unopened`. A whole number, 1 to 150. */
+	comments_replies?: number;
+	/** For `transcript`. The caption language to return, as a two-letter code such as `en` or `es`. Leave it empty for the captions in the video's own language, and a video with no captions in the language you ask for answers 404 and costs nothing. */
+	transcript_language?: string;
+	/** An HTTPS URL that gets a POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. This call takes no `Idempotency-Key`, so sending it again is a new call: it is charged again and starts its own jobs. */
 	callback_url?: string;
 	/** The `Authorization` header of the POST to `callback_url`, such as `Bearer <your secret>`. The client sends it in the `Callback-Authorization` header, never in the URL. */
 	callback_authorization?: string;
@@ -2754,13 +13530,13 @@ export interface TikTokVideoOptions extends TikTokVideoParts {
 
 /** The `data` of a `/v2/tiktok/post` answer: each part you asked for under its key, null when it failed. */
 export interface TikTokVideoData {
-	/** Video details: Caption, counts, sound and author. $0.0007. Default. */
+	/** Video details: Caption, counts, sound and author. $0.00059. Takes `post:raw`. Default. */
 	post?: TikTokVideo | null;
-	/** Comments: Its comments. $0.05637 per 10,000 distinct comments. With no count it reads 20 comments (about 7 s); a call answers up to 1,248 (about 289 s) and runs a larger count as a job. Takes `comments:raw`. Default. */
+	/** Comments: Its comments. $0.0067 per 1,000 distinct comments, at least 5 a call. Its replies, read with `comments_replies`, cost $0.014 per 1,000 replies. With no count it reads 20 comments (about 7 s); a call answers up to 1,248 (about 289 s) and runs a larger count as a job. Takes `comments:raw`. Default. */
 	comments?: Page<TikTokComment> | null;
-	/** Transcript: The video's caption track as text, when TikTok has one. $0.0006. */
+	/** Transcript: The video's caption track as text, when TikTok has one. $0.00058. Takes `transcript:raw`. */
 	transcript?: TikTokTranscript | null;
-	/** Related videos: The videos TikTok shows next to this one. $0.0003. Takes `related:raw`. */
+	/** Related videos: The videos TikTok shows next to this one. $0.00023. Takes `related:raw`. */
 	related?: Array<TikTokVideo> | null;
 }
 
@@ -2775,53 +13551,138 @@ export type TikTokVideoItemsOptions = Omit<
 >;
 
 export type YouTubeChannelResponse = {
+	/** Each part you asked for, under its name. */
 	data: {
-		/** Channel details */
+		/** Subscribers, views, description and links. */
 		account?: YouTubeChannel | null;
-		/** Videos */
+		/** The latest videos, newest first, with their counts. */
 		posts?: {
 			/** The videos, newest first, each once. */
 			items: Array<YouTubeVideo>;
 			/** Send it as `cursor`, with `include` naming this list, to read on. */
 			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
 			has_more: boolean;
 			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
 			resumes_at?: string | null;
 			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
 			total?: number | null;
 		} | null;
-		/** Shorts */
+		/** The latest Shorts, newest first. */
 		shorts?: {
 			/** The videos, newest first, each once. */
 			items: Array<YouTubeVideo>;
 			/** Send it as `cursor`, with `include` naming this list, to read on. */
 			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
 			has_more: boolean;
 			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
 			resumes_at?: string | null;
 			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
 			total?: number | null;
 		} | null;
-		/** Live streams */
+		/** The latest live streams, newest first. */
 		lives?: {
 			/** The videos, newest first, each once. */
 			items: Array<YouTubeVideo>;
 			/** Send it as `cursor`, with `include` naming this list, to read on. */
 			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
 			has_more: boolean;
 			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
 			resumes_at?: string | null;
 			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
 			total?: number | null;
 		} | null;
-		/** Email */
+		/** The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. With no email and a `run.partial_reason`, the search is not finished, because some pages were not read yet. Call again in about 30 seconds or use `email:thorough`. */
 		email?: ContactFindResult | null;
-		/** Playlists */
+		/** Average and median views and the mix of videos, Shorts and streams over the videos `posts` answers, so `include` names both, such as `posts:36,stats`. With `posts_include_extras=true` it also answers likes per 1,000 views, the engagement rate, uploads a week and the top video. */
+		stats?: YouTubeChannelVideoStats | null;
+		/** The channel's playlists. */
 		playlists?: {
 			/** The playlists, each once. */
 			items: Array<YouTubeListedPlaylist>;
 			/** Send it as `cursor`, with `include` naming this list, to read on. */
 			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The podcasts on its Podcasts tab. */
+		podcasts?: {
+			/** The playlists, each once. */
+			items: Array<YouTubeListedPlaylist>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The albums and singles on its Releases tab. */
+		releases?: {
+			/** The releases, each once. */
+			items: Array<YouTubeRelease>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The courses on its Courses tab. */
+		courses?: {
+			/** The playlists, each once. */
+			items: Array<YouTubeListedPlaylist>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The channels its Home tab features. */
+		featured_channels?: {
+			/** The channels, each once. */
+			items: Array<YouTubeFeaturedChannel>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The posts on its Posts tab, with their pictures, polls and likes. */
+		community_posts?: {
+			/** The posts, newest first, each once. */
+			items: Array<YouTubeCommunityPost>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The products in its Store tab. */
+		store?: {
+			/** The products, each once. */
+			items: Array<YouTubeStoreProduct>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
 			has_more: boolean;
 			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
 			resumes_at?: string | null;
@@ -2835,6 +13696,7 @@ export type YouTubeChannelResponse = {
 	/** Present when a list’s count is past what one call answers. The list in `data` holds the items this call answered, and each job here reads the rest of its `part`. */
 	jobs?: Array<
 		V2Job & {
+			/** The list the job reads the rest of, as `include` names it. */
 			part: string;
 		}
 	>;
@@ -2842,23 +13704,58 @@ export type YouTubeChannelResponse = {
 
 /** The parts of `/v2/youtube/creator` to read, each by its own option. */
 export interface YouTubeChannelParts {
-	/** Channel details: Subscribers, views, description and links. $0.0013. Takes `account:raw`. Default. `true` reads it. */
+	/** Channel details: Subscribers, views, description and links. $0.00033. Takes `account:raw`. Default. `true` reads it. */
 	account?: boolean;
-	/** Videos: The latest videos, newest first, with their counts. $0.031565 per 1,000 distinct videos. With no count it reads 20 videos (about 6 s); a call answers up to 1,440 (about 288 s) and runs a larger count as a job. Takes `posts_since`. Takes `posts:raw`. Default. `true` reads its default count, and a number reads that many. */
+	/** Videos: The latest videos, newest first, with their counts. $0.012 per 1,000 distinct videos, at least 5 a call. With no count it reads 20 videos (about 6 s); a call answers up to 1,440 (about 288 s) and runs a larger count as a job. Takes `posts_since` and `posts_until`. Takes `posts:raw`. Default. `true` reads its default count, and a number reads that many. */
 	posts?: boolean | number;
-	/** Shorts: The latest Shorts, newest first. $0.029602 per 1,000 distinct Shorts. With no count it reads 20 Shorts (about 20 s); a call answers up to 672 (about 274 s) and runs a larger count as a job. Takes `shorts:raw`. `true` reads its default count, and a number reads that many. */
+	/** Shorts: The latest Shorts, newest first. $0.017 per 1,000 distinct Shorts, at least 10 a call. With no count it reads 20 Shorts (about 20 s); a call answers up to 672 (about 274 s) and runs a larger count as a job. Takes `shorts_since` and `shorts_until`. Takes `shorts:raw`. `true` reads its default count, and a number reads that many. */
 	shorts?: boolean | number;
-	/** Live streams: The latest live streams, newest first. $0.031634 per 1,000 distinct streams. With no count it reads 20 streams (about 9 s); a call answers up to 858 (about 288 s) and runs a larger count as a job. Takes `lives:raw`. `true` reads its default count, and a number reads that many. */
+	/** Live streams: The latest live streams, newest first. $0.017 per 1,000 distinct streams, at least 5 a call. With no count it reads 20 streams (about 9 s); a call answers up to 858 (about 288 s) and runs a larger count as a job. Takes `lives_since` and `lives_until`. Takes `lives:raw`. `true` reads its default count, and a number reads that many. */
 	lives?: boolean | number;
-	/** Email: The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. $0.0200. `true` reads it, and `'fast'` or `'thorough'` sets how. */
+	/** Email: The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. With no email and a `run.partial_reason`, the search is not finished, because some pages were not read yet. Call again in about 30 seconds or use `email:thorough`. $0.0200. `true` reads it, and `'fast'` or `'thorough'` sets how. */
 	email?: boolean | 'fast' | 'thorough';
-	/** Playlists: The channel's playlists. $0.026392 per 1,000 distinct playlists. With no count it reads 20 playlists (about 7 s); a call answers up to 1,350 (about 289 s) and runs a larger count as a job. Takes `playlists:raw`. `true` reads its default count, and a number reads that many. */
+	/** Averages: Average and median views and the mix of videos, Shorts and streams over the videos `posts` answers, so `include` names both, such as `posts:36,stats`. With `posts_include_extras=true` it also answers likes per 1,000 views, the engagement rate, uploads a week and the top video. Free. `true` reads it. */
+	stats?: boolean;
+	/** Playlists: The channel's playlists. $0.016 per 1,000 distinct playlists, at least 5 a call. With no count it reads 20 playlists (about 7 s); a call answers up to 1,350 (about 289 s) and runs a larger count as a job. Takes `playlists:raw`. `true` reads its default count, and a number reads that many. */
 	playlists?: boolean | number;
+	/** Podcasts: The podcasts on its Podcasts tab. $0.016 per 1,000 distinct podcasts, at least 5 a call. With no count it reads 20 podcasts (about 7 s); a call answers up to 1,230 (about 286 s) and runs a larger count as a job. Takes `podcasts:raw`. `true` reads its default count, and a number reads that many. */
+	podcasts?: boolean | number;
+	/** Releases: The albums and singles on its Releases tab. $0.016 per 1,000 distinct releases, at least 5 a call. With no count it reads 20 releases (about 7 s); a call answers up to 1,230 (about 286 s) and runs a larger count as a job. Takes `releases:raw`. `true` reads its default count, and a number reads that many. */
+	releases?: boolean | number;
+	/** Courses: The courses on its Courses tab. $0.016 per 1,000 distinct courses, at least 5 a call. With no count it reads 20 courses (about 7 s); a call answers up to 1,230 (about 286 s) and runs a larger count as a job. Takes `courses:raw`. `true` reads its default count, and a number reads that many. */
+	courses?: boolean | number;
+	/** Featured channels: The channels its Home tab features. $0.04 per 1,000 distinct channels, at least 5 a call. With no count it reads 20 channels (about 5 s); a call answers up to 2,100 (about 290 s) and runs a larger count as a job. Takes `featured_channels:raw`. `true` reads its default count, and a number reads that many. */
+	featured_channels?: boolean | number;
+	/** Community posts: The posts on its Posts tab, with their pictures, polls and likes. $0.022 per 1,000 distinct posts, at least 5 a call. With no count it reads 20 posts (about 29 s); a call answers up to 200 (about 289 s) and runs a larger count as a job. Takes `community_posts_since` and `community_posts_until`. Takes `community_posts:raw`. `true` reads its default count, and a number reads that many. */
+	community_posts?: boolean | number;
+	/** Store: The products in its Store tab. $0.014 per 1,000 distinct products, at least 20 a call. With no count it reads 20 products (about 3 s); a call answers up to 4,500 (about 127 s) and runs a larger count as a job. Takes `store:raw`. `true` reads its default count, and a number reads that many. */
+	store?: boolean | number;
 }
 
-export type YouTubeChannelRawPart = 'account' | 'posts' | 'shorts' | 'lives' | 'playlists';
+export type YouTubeChannelRawPart =
+	| 'account'
+	| 'posts'
+	| 'shorts'
+	| 'lives'
+	| 'playlists'
+	| 'podcasts'
+	| 'releases'
+	| 'courses'
+	| 'featured_channels'
+	| 'community_posts'
+	| 'store';
 
-export type YouTubeChannelListPart = 'posts' | 'shorts' | 'lives' | 'playlists';
+export type YouTubeChannelListPart =
+	| 'posts'
+	| 'shorts'
+	| 'lives'
+	| 'playlists'
+	| 'podcasts'
+	| 'releases'
+	| 'courses'
+	| 'featured_channels'
+	| 'community_posts'
+	| 'store';
 
 /** The options of `/v2/youtube/creator`: its parts, and how to read them. */
 export interface YouTubeChannelOptions extends YouTubeChannelParts {
@@ -2871,7 +13768,26 @@ export interface YouTubeChannelOptions extends YouTubeChannelParts {
 	/** `true`, or a list of parts, to read those parts as the platform sent them. Each one answers a plain JSON object. */
 	raw?: true | readonly YouTubeChannelRawPart[];
 	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
-	cached?: Cached | { readonly [K in 'account' | 'posts' | 'shorts' | 'lives' | 'email' | 'playlists']?: Cached };
+	cached?:
+		| Cached
+		| {
+				readonly [
+					K in
+						| 'account'
+						| 'posts'
+						| 'shorts'
+						| 'lives'
+						| 'email'
+						| 'stats'
+						| 'playlists'
+						| 'podcasts'
+						| 'releases'
+						| 'courses'
+						| 'featured_channels'
+						| 'community_posts'
+						| 'store'
+				]?: Cached;
+		  };
 	/** A comma list of files to save for the included parts: `profile_picture`, `thumbnail`, `video`. Each item links its saved files under `files`. Each saved file’s link stops working at the Unix time in its `e` parameter, so download the files you keep. Leave this parameter out to use the platform links instead. */
 	files?: 'profile_picture' | 'thumbnail' | 'video' | ReadonlyArray<'profile_picture' | 'thumbnail' | 'video'>;
 	/** Read from an address in this country. Optional. A two-letter ISO 3166-1 code such as `US`, `GB` or `KR`, in any case. The call reads through a proxy address in that country, so it answers what a visitor there sees, such as a video shown only in some countries. Left out, the read leaves from any country. The price is the same. */
@@ -3127,9 +14043,57 @@ export interface YouTubeChannelOptions extends YouTubeChannelParts {
 		| 'ZW';
 	/** The `next_cursor` of an earlier answer, with `include` naming that one list. */
 	cursor?: string;
-	/** Keep `posts` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. Each item carries only an age label, such as "3 weeks ago". The read ends at the first page whose labels reach back past this date, and this list takes no until. */
+	/** For `account`. The language YouTube shows its page in, as a language code such as `en` for English or `pt-BR` for Brazilian Portuguese. Default `en`. */
+	account_language?: string;
+	/** Keep `posts` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
 	posts_since?: DateInput;
-	/** An HTTPS URL that gets one POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. */
+	/** Keep `posts` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
+	posts_until?: DateInput;
+	/** For `posts`. `latest` lists the newest uploads first, `popular` lists the most viewed first, and `oldest` lists the first uploads first. Default `latest`. */
+	posts_sort?: 'latest' | 'popular' | 'oldest';
+	/** For `posts`. The id of a video you already hold. The list answers and bills only the videos above it, which are newer, and ends there. It works only with `sort` `latest`. Send it again with `cursor`. An id the list does not show, such as a deleted video, stops nothing, so the call reads on to its item or page count. The same holds for a stream that is live or still to come, because YouTube lists those first whatever their age. */
+	posts_stop_at_id?: string;
+	/** For `posts`. `true` also opens each video’s own page to add its exact upload date, like count and full description, which the list lacks. It bills each video it opens at the per-video price the Crawl API shows, in place of the list price. Default `false`. */
+	posts_include_extras?: boolean;
+	/** For `posts`. `true` keeps only the videos YouTube labels “Includes paid promotion”. It opens every listed video’s page to check, so it bills every listed video at the per-video price the Crawl API shows, kept or not. Default `false`. */
+	posts_paid_only?: boolean;
+	/** For `posts`. The language to read the titles in, as a language code such as `es` for Spanish or `pt-BR` for Brazilian Portuguese. A video with no title in it keeps its own. Default `en`. */
+	posts_language?: string;
+	/** Keep `shorts` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
+	shorts_since?: DateInput;
+	/** Keep `shorts` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
+	shorts_until?: DateInput;
+	/** For `shorts`. `latest` lists the newest uploads first, `popular` lists the most viewed first, and `oldest` lists the first uploads first. Default `latest`. */
+	shorts_sort?: 'latest' | 'popular' | 'oldest';
+	/** For `shorts`. The id of a video you already hold. The list answers and bills only the videos above it, which are newer, and ends there. It works only with `sort` `latest`. Send it again with `cursor`. An id the list does not show, such as a deleted video, stops nothing, so the call reads on to its item or page count. The same holds for a stream that is live or still to come, because YouTube lists those first whatever their age. */
+	shorts_stop_at_id?: string;
+	/** For `shorts`. `true` also opens each video’s own page to add its exact upload date, like count and full description, which the list lacks. It bills each video it opens at the per-video price the Crawl API shows, in place of the list price. Default `false`. */
+	shorts_include_extras?: boolean;
+	/** For `shorts`. `true` keeps only the videos YouTube labels “Includes paid promotion”. It opens every listed video’s page to check, so it bills every listed video at the per-video price the Crawl API shows, kept or not. Default `false`. */
+	shorts_paid_only?: boolean;
+	/** For `shorts`. The language to read the titles in, as a language code such as `es` for Spanish or `pt-BR` for Brazilian Portuguese. A video with no title in it keeps its own. Default `en`. */
+	shorts_language?: string;
+	/** Keep `lives` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
+	lives_since?: DateInput;
+	/** Keep `lives` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
+	lives_until?: DateInput;
+	/** For `lives`. `latest` lists the newest uploads first, `popular` lists the most viewed first, and `oldest` lists the first uploads first. Default `latest`. */
+	lives_sort?: 'latest' | 'popular' | 'oldest';
+	/** For `lives`. The id of a video you already hold. The list answers and bills only the videos above it, which are newer, and ends there. It works only with `sort` `latest`. Send it again with `cursor`. An id the list does not show, such as a deleted video, stops nothing, so the call reads on to its item or page count. The same holds for a stream that is live or still to come, because YouTube lists those first whatever their age. */
+	lives_stop_at_id?: string;
+	/** For `lives`. `true` also opens each video’s own page to add its exact upload date, like count and full description, which the list lacks. It bills each video it opens at the per-video price the Crawl API shows, in place of the list price. Default `false`. */
+	lives_include_extras?: boolean;
+	/** For `lives`. `true` keeps only the videos YouTube labels “Includes paid promotion”. It opens every listed video’s page to check, so it bills every listed video at the per-video price the Crawl API shows, kept or not. Default `false`. */
+	lives_paid_only?: boolean;
+	/** For `lives`. The language to read the titles in, as a language code such as `es` for Spanish or `pt-BR` for Brazilian Portuguese. A video with no title in it keeps its own. Default `en`. */
+	lives_language?: string;
+	/** For `playlists`. `newest` lists the newest playlists first, and `last_video_added` lists the playlists that got a video last first. Default `newest`. */
+	playlists_sort?: 'newest' | 'last_video_added';
+	/** Keep `community_posts` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
+	community_posts_since?: DateInput;
+	/** Keep `community_posts` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
+	community_posts_until?: DateInput;
+	/** An HTTPS URL that gets a POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. This call takes no `Idempotency-Key`, so sending it again is a new call: it is charged again and starts its own jobs. */
 	callback_url?: string;
 	/** The `Authorization` header of the POST to `callback_url`, such as `Bearer <your secret>`. The client sends it in the `Callback-Authorization` header, never in the URL. */
 	callback_authorization?: string;
@@ -3139,18 +14103,32 @@ export interface YouTubeChannelOptions extends YouTubeChannelParts {
 
 /** The `data` of a `/v2/youtube/creator` answer: each part you asked for under its key, null when it failed. */
 export interface YouTubeChannelData {
-	/** Channel details: Subscribers, views, description and links. $0.0013. Takes `account:raw`. Default. */
+	/** Channel details: Subscribers, views, description and links. $0.00033. Takes `account:raw`. Default. */
 	account?: YouTubeChannel | null;
-	/** Videos: The latest videos, newest first, with their counts. $0.031565 per 1,000 distinct videos. With no count it reads 20 videos (about 6 s); a call answers up to 1,440 (about 288 s) and runs a larger count as a job. Takes `posts_since`. Takes `posts:raw`. Default. */
+	/** Videos: The latest videos, newest first, with their counts. $0.012 per 1,000 distinct videos, at least 5 a call. With no count it reads 20 videos (about 6 s); a call answers up to 1,440 (about 288 s) and runs a larger count as a job. Takes `posts_since` and `posts_until`. Takes `posts:raw`. Default. */
 	posts?: Page<YouTubeVideo> | null;
-	/** Shorts: The latest Shorts, newest first. $0.029602 per 1,000 distinct Shorts. With no count it reads 20 Shorts (about 20 s); a call answers up to 672 (about 274 s) and runs a larger count as a job. Takes `shorts:raw`. */
+	/** Shorts: The latest Shorts, newest first. $0.017 per 1,000 distinct Shorts, at least 10 a call. With no count it reads 20 Shorts (about 20 s); a call answers up to 672 (about 274 s) and runs a larger count as a job. Takes `shorts_since` and `shorts_until`. Takes `shorts:raw`. */
 	shorts?: Page<YouTubeVideo> | null;
-	/** Live streams: The latest live streams, newest first. $0.031634 per 1,000 distinct streams. With no count it reads 20 streams (about 9 s); a call answers up to 858 (about 288 s) and runs a larger count as a job. Takes `lives:raw`. */
+	/** Live streams: The latest live streams, newest first. $0.017 per 1,000 distinct streams, at least 5 a call. With no count it reads 20 streams (about 9 s); a call answers up to 858 (about 288 s) and runs a larger count as a job. Takes `lives_since` and `lives_until`. Takes `lives:raw`. */
 	lives?: Page<YouTubeVideo> | null;
-	/** Email: The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. $0.0200. */
+	/** Email: The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. With no email and a `run.partial_reason`, the search is not finished, because some pages were not read yet. Call again in about 30 seconds or use `email:thorough`. $0.0200. */
 	email?: ContactFindResult | null;
-	/** Playlists: The channel's playlists. $0.026392 per 1,000 distinct playlists. With no count it reads 20 playlists (about 7 s); a call answers up to 1,350 (about 289 s) and runs a larger count as a job. Takes `playlists:raw`. */
+	/** Averages: Average and median views and the mix of videos, Shorts and streams over the videos `posts` answers, so `include` names both, such as `posts:36,stats`. With `posts_include_extras=true` it also answers likes per 1,000 views, the engagement rate, uploads a week and the top video. Free. */
+	stats?: YouTubeChannelVideoStats | null;
+	/** Playlists: The channel's playlists. $0.016 per 1,000 distinct playlists, at least 5 a call. With no count it reads 20 playlists (about 7 s); a call answers up to 1,350 (about 289 s) and runs a larger count as a job. Takes `playlists:raw`. */
 	playlists?: Page<YouTubeListedPlaylist> | null;
+	/** Podcasts: The podcasts on its Podcasts tab. $0.016 per 1,000 distinct podcasts, at least 5 a call. With no count it reads 20 podcasts (about 7 s); a call answers up to 1,230 (about 286 s) and runs a larger count as a job. Takes `podcasts:raw`. */
+	podcasts?: Page<YouTubeListedPlaylist> | null;
+	/** Releases: The albums and singles on its Releases tab. $0.016 per 1,000 distinct releases, at least 5 a call. With no count it reads 20 releases (about 7 s); a call answers up to 1,230 (about 286 s) and runs a larger count as a job. Takes `releases:raw`. */
+	releases?: Page<YouTubeRelease> | null;
+	/** Courses: The courses on its Courses tab. $0.016 per 1,000 distinct courses, at least 5 a call. With no count it reads 20 courses (about 7 s); a call answers up to 1,230 (about 286 s) and runs a larger count as a job. Takes `courses:raw`. */
+	courses?: Page<YouTubeListedPlaylist> | null;
+	/** Featured channels: The channels its Home tab features. $0.04 per 1,000 distinct channels, at least 5 a call. With no count it reads 20 channels (about 5 s); a call answers up to 2,100 (about 290 s) and runs a larger count as a job. Takes `featured_channels:raw`. */
+	featured_channels?: Page<YouTubeFeaturedChannel> | null;
+	/** Community posts: The posts on its Posts tab, with their pictures, polls and likes. $0.022 per 1,000 distinct posts, at least 5 a call. With no count it reads 20 posts (about 29 s); a call answers up to 200 (about 289 s) and runs a larger count as a job. Takes `community_posts_since` and `community_posts_until`. Takes `community_posts:raw`. */
+	community_posts?: Page<YouTubeCommunityPost> | null;
+	/** Store: The products in its Store tab. $0.014 per 1,000 distinct products, at least 20 a call. With no count it reads 20 products (about 3 s); a call answers up to 4,500 (about 127 s) and runs a larger count as a job. Takes `store:raw`. */
+	store?: Page<YouTubeStoreProduct> | null;
 }
 
 export type YouTubeChannelAnswer<O = {}> = SubjectAnswer<
@@ -3160,28 +14138,78 @@ export type YouTubeChannelAnswer<O = {}> = SubjectAnswer<
 
 export type YouTubeChannelItemsOptions = Omit<
 	YouTubeChannelOptions,
-	'account' | 'email' | 'cursor' | 'callback_url' | 'callback_authorization'
+	'account' | 'email' | 'stats' | 'cursor' | 'callback_url' | 'callback_authorization'
 >;
 
 export type YouTubeVideoResponse = {
+	/** Each part you asked for, under its name. */
 	data: {
-		/** Video details */
+		/** Date, counts, description and duration. */
 		post?: YouTubeVideo | null;
-		/** Comments */
+		/** Its top comments. */
 		comments?: {
 			/** The comments, newest first, each once. */
 			items: Array<YouTubeComment>;
 			/** Send it as `cursor`, with `include` naming this list, to read on. */
 			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
 			has_more: boolean;
 			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
 			resumes_at?: string | null;
 			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
 			total?: number | null;
 		} | null;
-		/** Transcript */
+		/** The videos YouTube suggests beside it. */
+		related?: {
+			/** The videos, each once. */
+			items: Array<YouTubeVideo>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** A stream's chat with its Super Chats. */
+		live_chat?: {
+			/** The messages, each once. */
+			items: Array<YouTubeChatMessage>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+			/**
+			 * `live` while the stream is on, `replay` for the chat kept with its recording, `off` when
+			 * YouTube shows a line in place of the chat, and `none` for a video that was no stream.
+			 */
+			chat: 'live' | 'replay' | 'off' | 'none';
+			/**
+			 * YouTube's line in place of the chat, such as "Live chat replay was turned off for this
+			 * video." Null when there is a chat.
+			 */
+			notice: string | null;
+			/**
+			 * The poll open in the chat right now, with its votes so far. Null when none is open, and in a
+			 * replay.
+			 */
+			poll: YouTubeChatPoll | null;
+			/**
+			 * The message pinned over the chat. In a replay, the last one pinned within the part of the
+			 * chat this page holds. Null when none is.
+			 */
+			pinned_message: YouTubeChatMessage | null;
+		} | null;
+		/** The video's caption track as text, in English or, with no English track, the video's own language. */
 		transcript?: YouTubeVideoTranscript | null;
-		/** Sponsors */
+		/** The same captions as an SRT, VTT or TXT file. */
+		subtitles?: YouTubeVideoSubtitles | null;
+		/** The brands the video promotes, read from its description and captions. */
 		sponsors?: YouTubeVideoSponsors | null;
 	};
 	meta: V2Meta;
@@ -3190,6 +14218,7 @@ export type YouTubeVideoResponse = {
 	/** Present when a list’s count is past what one call answers. The list in `data` holds the items this call answered, and each job here reads the rest of its `part`. */
 	jobs?: Array<
 		V2Job & {
+			/** The list the job reads the rest of, as `include` names it. */
 			part: string;
 		}
 	>;
@@ -3197,19 +14226,26 @@ export type YouTubeVideoResponse = {
 
 /** The parts of `/v2/youtube/post` to read, each by its own option. */
 export interface YouTubeVideoParts {
-	/** Video details: Date, counts, description and duration. $0.0013. Takes `post:raw`. Default. `true` reads it. */
+	/** Video details: Date, counts, description and duration. $0.00071. Takes `post:raw`. Default. `true` reads it. */
 	post?: boolean;
-	/** Comments: Its top comments. $0.045686 per 1,000 distinct comments. With no count it reads 20 comments (about 8 s); a call answers up to 760 (about 284 s) and runs a larger count as a job. Takes `comments:raw`. Default. `true` reads its default count, and a number reads that many. */
+	/** Comments: Its top comments. $0.05 per 1,000 distinct comments, at least 5 a call. Its replies, read with `comments_replies`, cost $0.068 per 1,000 replies. With no count it reads 20 comments (about 8 s); a call answers up to 760 (about 284 s) and runs a larger count as a job. Takes `comments_since` and `comments_until`. Takes `comments:raw`. Default. `true` reads its default count, and a number reads that many. */
 	comments?: boolean | number;
-	/** Transcript: The video's caption track as text, in English or, with no English track, the video's own language. $0.0009. Takes `transcript:raw`. `true` reads it. */
+	/** Related videos: The videos YouTube suggests beside it. $0.017 per 1,000 distinct videos, at least 5 a call. With no count it reads 20 videos (about 5 s); a call answers up to 1,220 (about 287 s) and runs a larger count as a job. Takes `related:raw`. `true` reads its default count, and a number reads that many. */
+	related?: boolean | number;
+	/** Live chat: A stream's chat with its Super Chats. $0.0074 per 1,000 distinct messages, at least 10 a call. With no count it reads 20 messages (about 4 s); a call answers up to 2,610 (about 171 s) and runs a larger count as a job. Takes `live_chat:raw`. `true` reads its default count, and a number reads that many. */
+	live_chat?: boolean | number;
+	/** Transcript: The video's caption track as text, in English or, with no English track, the video's own language. $0.00072. Takes `transcript:raw`. `true` reads it. */
 	transcript?: boolean;
+	/** Subtitles file: The same captions as an SRT, VTT or TXT file. $0.00072. Takes `subtitles:raw`. `true` reads it. */
+	subtitles?: boolean;
 	/** Sponsors: The brands the video promotes, read from its description and captions. $0.0010. Takes `sponsors:raw`. `true` reads it. */
 	sponsors?: boolean;
 }
 
-export type YouTubeVideoRawPart = 'post' | 'comments' | 'transcript' | 'sponsors';
+export type YouTubeVideoRawPart =
+	'post' | 'comments' | 'related' | 'live_chat' | 'transcript' | 'subtitles' | 'sponsors';
 
-export type YouTubeVideoListPart = 'comments';
+export type YouTubeVideoListPart = 'comments' | 'related' | 'live_chat';
 
 /** The options of `/v2/youtube/post`: its parts, and how to read them. */
 export interface YouTubeVideoOptions extends YouTubeVideoParts {
@@ -3220,9 +14256,17 @@ export interface YouTubeVideoOptions extends YouTubeVideoParts {
 	/** `true`, or a list of parts, to read those parts as the platform sent them. Each one answers a plain JSON object. */
 	raw?: true | readonly YouTubeVideoRawPart[];
 	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
-	cached?: Cached | { readonly [K in 'post' | 'comments' | 'transcript' | 'sponsors']?: Cached };
+	cached?:
+		| Cached
+		| {
+				readonly [
+					K in 'post' | 'comments' | 'related' | 'live_chat' | 'transcript' | 'subtitles' | 'sponsors'
+				]?: Cached;
+		  };
 	/** A comma list of files to save for the included parts: `thumbnail`, `video`. Each item links its saved files under `files`. Each saved file’s link stops working at the Unix time in its `e` parameter, so download the files you keep. Leave this parameter out to use the platform links instead. */
 	files?: 'thumbnail' | 'video' | ReadonlyArray<'thumbnail' | 'video'>;
+	/** With `files=video`, the most pixels from top to bottom the saved file may have, such as `720`. It saves the tallest size YouTube has up to that, or the smallest size when all are taller. With none, it saves the tallest size. A smaller file takes less paid storage. */
+	video_height?: number;
 	/** Read from an address in this country. Optional. A two-letter ISO 3166-1 code such as `US`, `GB` or `KR`, in any case. The call reads through a proxy address in that country, so it answers what a visitor there sees, such as a video shown only in some countries. Left out, the read leaves from any country. The price is the same. */
 	region?:
 		| 'AF'
@@ -3476,7 +14520,29 @@ export interface YouTubeVideoOptions extends YouTubeVideoParts {
 		| 'ZW';
 	/** The `next_cursor` of an earlier answer, with `include` naming that one list. */
 	cursor?: string;
-	/** An HTTPS URL that gets one POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. */
+	/** For `post`. The language YouTube shows its page in, as a language code such as `en` for English or `pt-BR` for Brazilian Portuguese. Default `en`. */
+	post_language?: string;
+	/** Keep `comments` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
+	comments_since?: DateInput;
+	/** Keep `comments` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
+	comments_until?: DateInput;
+	/** For `comments`. Reads the first replies under each comment, up to this many a comment, as its `replies_items`. These replies are billed too, at the price `include` names. A comment with no replies answers an empty list and costs nothing more, and one whose replies we could not read holds null, with the reason in `unopened`. A whole number, 1 to 150. */
+	comments_replies?: number;
+	/** For `comments`. `top` lists the comments YouTube ranks highest first, and `newest` lists the latest first. Default `top`. */
+	comments_order?: 'top' | 'newest';
+	/** For `comments`. Only the comments whose text holds these words as written, in upper or lower case. YouTube has no comment search, so the call reads page after page and keeps the ones that match. A rare word takes more pages, and after about 8 seconds the call answers the matches it found, fewer than asked or none, with a cursor to read on. */
+	comments_query?: string;
+	/** For `transcript`. The caption language to read, as a language code such as `en` for English or `ja` for Japanese. Leave it empty for the English track, or the video's own language when it has no English track. A video with no captions in the language you ask for answers 404. */
+	transcript_language?: string;
+	/** For `transcript`. `true` also answers `words`, each word with the time it starts, for a track YouTube's speech recognition wrote. It takes two more reads of YouTube. Default `false`. */
+	transcript_word_times?: boolean;
+	/** For `subtitles`. The caption language to read, as a language code such as `en` for English or `ja` for Japanese. Leave it empty for the English track, or the video's own language when it has no English track. A video with no captions in the language you ask for answers 404. */
+	subtitles_language?: string;
+	/** For `subtitles`. The file to write: `srt` for SubRip, `vtt` for WebVTT, or `txt` for the words alone, one stretch of speech a line. Default `srt`. */
+	subtitles_format?: 'srt' | 'vtt' | 'txt';
+	/** For `sponsors`. The caption language to search for sponsor names besides the description, as a language code such as `en` or `es`. Default `en`. */
+	sponsors_language?: string;
+	/** An HTTPS URL that gets a POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. This call takes no `Idempotency-Key`, so sending it again is a new call: it is charged again and starts its own jobs. */
 	callback_url?: string;
 	/** The `Authorization` header of the POST to `callback_url`, such as `Bearer <your secret>`. The client sends it in the `Callback-Authorization` header, never in the URL. */
 	callback_authorization?: string;
@@ -3486,12 +14552,18 @@ export interface YouTubeVideoOptions extends YouTubeVideoParts {
 
 /** The `data` of a `/v2/youtube/post` answer: each part you asked for under its key, null when it failed. */
 export interface YouTubeVideoData {
-	/** Video details: Date, counts, description and duration. $0.0013. Takes `post:raw`. Default. */
+	/** Video details: Date, counts, description and duration. $0.00071. Takes `post:raw`. Default. */
 	post?: YouTubeVideo | null;
-	/** Comments: Its top comments. $0.045686 per 1,000 distinct comments. With no count it reads 20 comments (about 8 s); a call answers up to 760 (about 284 s) and runs a larger count as a job. Takes `comments:raw`. Default. */
+	/** Comments: Its top comments. $0.05 per 1,000 distinct comments, at least 5 a call. Its replies, read with `comments_replies`, cost $0.068 per 1,000 replies. With no count it reads 20 comments (about 8 s); a call answers up to 760 (about 284 s) and runs a larger count as a job. Takes `comments_since` and `comments_until`. Takes `comments:raw`. Default. */
 	comments?: Page<YouTubeComment> | null;
-	/** Transcript: The video's caption track as text, in English or, with no English track, the video's own language. $0.0009. Takes `transcript:raw`. */
+	/** Related videos: The videos YouTube suggests beside it. $0.017 per 1,000 distinct videos, at least 5 a call. With no count it reads 20 videos (about 5 s); a call answers up to 1,220 (about 287 s) and runs a larger count as a job. Takes `related:raw`. */
+	related?: Page<YouTubeVideo> | null;
+	/** Live chat: A stream's chat with its Super Chats. $0.0074 per 1,000 distinct messages, at least 10 a call. With no count it reads 20 messages (about 4 s); a call answers up to 2,610 (about 171 s) and runs a larger count as a job. Takes `live_chat:raw`. */
+	live_chat?: Page<YouTubeChatMessage> | null;
+	/** Transcript: The video's caption track as text, in English or, with no English track, the video's own language. $0.00072. Takes `transcript:raw`. */
 	transcript?: YouTubeVideoTranscript | null;
+	/** Subtitles file: The same captions as an SRT, VTT or TXT file. $0.00072. Takes `subtitles:raw`. */
+	subtitles?: YouTubeVideoSubtitles | null;
 	/** Sponsors: The brands the video promotes, read from its description and captions. $0.0010. Takes `sponsors:raw`. */
 	sponsors?: YouTubeVideoSponsors | null;
 }
@@ -3503,25 +14575,35 @@ export type YouTubeVideoAnswer<O = {}> = SubjectAnswer<
 
 export type YouTubeVideoItemsOptions = Omit<
 	YouTubeVideoOptions,
-	'post' | 'transcript' | 'sponsors' | 'cursor' | 'callback_url' | 'callback_authorization'
+	'post' | 'transcript' | 'subtitles' | 'sponsors' | 'cursor' | 'callback_url' | 'callback_authorization'
 >;
 
 export type MetaAdsAdvertiserResponse = {
+	/** Each part you asked for, under its name. */
 	data: {
-		/** Advertiser details */
+		/** The Page the Ad Library matches best: name, category, Page likes and Page id. */
 		advertiser?: MetaAdvertiser | null;
-		/** Their ads */
+		/** The advertiser's ads shown in the US, in the Ad Library's order, or in every country with `ads_country=ALL`. `ads:10` is one page of the Ad Library and answers about a second faster than the default 20. */
 		ads?: {
-			/** `MetaAd` of every page walked, in page order, each once. */
+			/** The ads, each once. */
 			items: Array<MetaAd>;
 			/** Send it as `cursor`, with `include` naming this list, to read on. */
 			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
 			has_more: boolean;
 			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
 			resumes_at?: string | null;
 			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
 			total?: number | null;
 		} | null;
+		/** Its confirmed owner, when it was created and renamed, where its admins are, its other Pages and its political ad spend. */
+		about?: MetaAdvertiserAbout | null;
+		/** Whom its political and issue ads were targeted at: gender, age, place, language and interests. Meta shows it for those ads alone. */
+		targeting?: MetaAdvertiserAudience | null;
+		/** How many ads shown in the US it has in the Ad Library, without reading them, or in every country with `ads_count_country=ALL`. */
+		ads_count?: MetaAdsCount | null;
+		/** The best business email we find for the advertiser, from its Page's Instagram account, else from the website most of its ads show. An answer with no email is not billed. With no email and a `run.partial_reason`, the search is not finished, because some pages were not read yet. Call again in about 30 seconds or use `email:thorough`. */
+		email?: ContactFindResult | null;
 	};
 	meta: V2Meta;
 	/** Present when a part failed. A failed part is not billed. A part that answered stored data in place of a failed live read is billed as a saved read and is not listed here: its `live_error` in `meta.parts` names the failure. */
@@ -3529,6 +14611,7 @@ export type MetaAdsAdvertiserResponse = {
 	/** Present when a list’s count is past what one call answers. The list in `data` holds the items this call answered, and each job here reads the rest of its `part`. */
 	jobs?: Array<
 		V2Job & {
+			/** The list the job reads the rest of, as `include` names it. */
 			part: string;
 		}
 	>;
@@ -3536,21 +14619,29 @@ export type MetaAdsAdvertiserResponse = {
 
 /** The parts of `/v2/meta_ads/advertiser` to read, each by its own option. */
 export interface MetaAdsAdvertiserParts {
-	/** Advertiser details: The Page the Ad Library matches best: name, category, Page likes and Page id. $0.0009. Default. `true` reads it. */
+	/** Advertiser details: The Page the Ad Library matches best: name, category, Page likes and Page id. $0.0001. Default. `true` reads it. */
 	advertiser?: boolean;
-	/** Their ads: The advertiser's ads, in the Ad Library's order. $0.156062 per 1,000 distinct ads. With no count it reads 20 ads (about 16 s); a call answers up to 380 (about 286 s) and runs a larger count as a job. Takes `ads:raw`. Default. `true` reads its default count, and a number reads that many. */
+	/** Their ads: The advertiser's ads shown in the US, in the Ad Library's order, or in every country with `ads_country=ALL`. `ads:10` is one page of the Ad Library and answers about a second faster than the default 20. $0.027 per 1,000 distinct ads, at least 5 a call. With no count it reads 20 ads (about 4 s); a call answers up to 310 (about 117 s) and runs a larger count as a job. Takes `ads_since` and `ads_until`. Takes `ads:raw`. Default. `true` reads its default count, and a number reads that many. */
 	ads?: boolean | number;
+	/** About the Page: Its confirmed owner, when it was created and renamed, where its admins are, its other Pages and its political ad spend. $0.00057. Takes `about:raw`. `true` reads it. */
+	about?: boolean;
+	/** Ad targeting: Whom its political and issue ads were targeted at: gender, age, place, language and interests. Meta shows it for those ads alone. $0.0010. Takes `targeting:raw`. `true` reads it. */
+	targeting?: boolean;
+	/** Ad count: How many ads shown in the US it has in the Ad Library, without reading them, or in every country with `ads_count_country=ALL`. $0.00074. Takes `ads_count:raw`. `true` reads it. */
+	ads_count?: boolean;
+	/** Email: The best business email we find for the advertiser, from its Page's Instagram account, else from the website most of its ads show. An answer with no email is not billed. With no email and a `run.partial_reason`, the search is not finished, because some pages were not read yet. Call again in about 30 seconds or use `email:thorough`. $0.0200. `true` reads it, and `'fast'` or `'thorough'` sets how. */
+	email?: boolean | 'fast' | 'thorough';
 }
 
-export type MetaAdsAdvertiserRawPart = 'ads';
+export type MetaAdsAdvertiserRawPart = 'ads' | 'about' | 'targeting' | 'ads_count';
 
 export type MetaAdsAdvertiserListPart = 'ads';
 
 /** The options of `/v2/meta_ads/advertiser`: its parts, and how to read them. */
 export interface MetaAdsAdvertiserOptions extends MetaAdsAdvertiserParts {
-	/** The advertiser's brand name, such as `Nike`, its Facebook Page id `15087023444`, or its Ad Library link. A name reads the Page the Ad Library suggests first. */
+	/** The advertiser's brand name, such as `Nike`, its Facebook Page id `15087023444`, its Page link such as `https://www.facebook.com/nike`, or its Ad Library link. Of the Pages the Ad Library suggests for a name, the read takes the one that has this name, a verified one before others and then the one with the most likes, when it is verified or has more likes than the first suggestion, else the first suggestion. A name can match several brands and a Page id names one Page, so to read one brand, find its Page ids with `GET /v2/raw/meta_ads/search_companies` and send one as `page_id`. */
 	name?: string;
-	/** A link instead of `name`, read the same way. */
+	/** Its Facebook Page link, such as `https://www.facebook.com/nike`, or its Ad Library link; for a brand's own website, send the brand's name in `name`. */
 	url?: string;
 	/** The advertiser's Page vanity name, as in facebook.com/nike; one read of the Page on facebook.com finds its Page id. */
 	handle?: string;
@@ -3559,10 +14650,813 @@ export interface MetaAdsAdvertiserOptions extends MetaAdsAdvertiserParts {
 	/** `true`, or a list of parts, to read those parts as the platform sent them. Each one answers a plain JSON object. */
 	raw?: true | readonly MetaAdsAdvertiserRawPart[];
 	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
-	cached?: Cached | { readonly [K in 'advertiser' | 'ads']?: Cached };
+	cached?: Cached | { readonly [K in 'advertiser' | 'ads' | 'about' | 'targeting' | 'ads_count' | 'email']?: Cached };
 	/** The `next_cursor` of an earlier answer, with `include` naming that one list. */
 	cursor?: string;
-	/** An HTTPS URL that gets one POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. */
+	/** Keep `ads` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
+	ads_since?: DateInput;
+	/** Keep `ads` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
+	ads_until?: DateInput;
+	/** For `ads`. Ads shown in the US, unless you send another country here, as a two-letter code such as `GB`, or `ALL` for every country. */
+	ads_country?:
+		| 'ALL'
+		| 'AD'
+		| 'AE'
+		| 'AF'
+		| 'AG'
+		| 'AI'
+		| 'AL'
+		| 'AM'
+		| 'AO'
+		| 'AQ'
+		| 'AR'
+		| 'AS'
+		| 'AT'
+		| 'AU'
+		| 'AW'
+		| 'AX'
+		| 'AZ'
+		| 'BA'
+		| 'BB'
+		| 'BD'
+		| 'BE'
+		| 'BF'
+		| 'BG'
+		| 'BH'
+		| 'BI'
+		| 'BJ'
+		| 'BL'
+		| 'BM'
+		| 'BN'
+		| 'BO'
+		| 'BQ'
+		| 'BR'
+		| 'BS'
+		| 'BT'
+		| 'BV'
+		| 'BW'
+		| 'BY'
+		| 'BZ'
+		| 'CA'
+		| 'CC'
+		| 'CD'
+		| 'CF'
+		| 'CG'
+		| 'CH'
+		| 'CI'
+		| 'CK'
+		| 'CL'
+		| 'CM'
+		| 'CN'
+		| 'CO'
+		| 'CR'
+		| 'CU'
+		| 'CV'
+		| 'CW'
+		| 'CX'
+		| 'CY'
+		| 'CZ'
+		| 'DE'
+		| 'DJ'
+		| 'DK'
+		| 'DM'
+		| 'DO'
+		| 'DZ'
+		| 'EC'
+		| 'EE'
+		| 'EG'
+		| 'EH'
+		| 'ER'
+		| 'ES'
+		| 'ET'
+		| 'FI'
+		| 'FJ'
+		| 'FK'
+		| 'FM'
+		| 'FO'
+		| 'FR'
+		| 'GA'
+		| 'GB'
+		| 'GD'
+		| 'GE'
+		| 'GF'
+		| 'GG'
+		| 'GH'
+		| 'GI'
+		| 'GL'
+		| 'GM'
+		| 'GN'
+		| 'GP'
+		| 'GQ'
+		| 'GR'
+		| 'GS'
+		| 'GT'
+		| 'GU'
+		| 'GW'
+		| 'GY'
+		| 'HK'
+		| 'HM'
+		| 'HN'
+		| 'HR'
+		| 'HT'
+		| 'HU'
+		| 'ID'
+		| 'IE'
+		| 'IL'
+		| 'IM'
+		| 'IN'
+		| 'IO'
+		| 'IQ'
+		| 'IR'
+		| 'IS'
+		| 'IT'
+		| 'JE'
+		| 'JM'
+		| 'JO'
+		| 'JP'
+		| 'KE'
+		| 'KG'
+		| 'KH'
+		| 'KI'
+		| 'KM'
+		| 'KN'
+		| 'KP'
+		| 'KR'
+		| 'KW'
+		| 'KY'
+		| 'KZ'
+		| 'LA'
+		| 'LB'
+		| 'LC'
+		| 'LI'
+		| 'LK'
+		| 'LR'
+		| 'LS'
+		| 'LT'
+		| 'LU'
+		| 'LV'
+		| 'LY'
+		| 'MA'
+		| 'MC'
+		| 'MD'
+		| 'ME'
+		| 'MF'
+		| 'MG'
+		| 'MH'
+		| 'MK'
+		| 'ML'
+		| 'MM'
+		| 'MN'
+		| 'MO'
+		| 'MP'
+		| 'MQ'
+		| 'MR'
+		| 'MS'
+		| 'MT'
+		| 'MU'
+		| 'MV'
+		| 'MW'
+		| 'MX'
+		| 'MY'
+		| 'MZ'
+		| 'NA'
+		| 'NC'
+		| 'NE'
+		| 'NF'
+		| 'NG'
+		| 'NI'
+		| 'NL'
+		| 'NO'
+		| 'NP'
+		| 'NR'
+		| 'NU'
+		| 'NZ'
+		| 'OM'
+		| 'PA'
+		| 'PE'
+		| 'PF'
+		| 'PG'
+		| 'PH'
+		| 'PK'
+		| 'PL'
+		| 'PM'
+		| 'PN'
+		| 'PR'
+		| 'PS'
+		| 'PT'
+		| 'PW'
+		| 'PY'
+		| 'QA'
+		| 'RE'
+		| 'RO'
+		| 'RS'
+		| 'RU'
+		| 'RW'
+		| 'SA'
+		| 'SB'
+		| 'SC'
+		| 'SD'
+		| 'SE'
+		| 'SG'
+		| 'SH'
+		| 'SI'
+		| 'SJ'
+		| 'SK'
+		| 'SL'
+		| 'SM'
+		| 'SN'
+		| 'SO'
+		| 'SR'
+		| 'SS'
+		| 'ST'
+		| 'SV'
+		| 'SX'
+		| 'SY'
+		| 'SZ'
+		| 'TC'
+		| 'TD'
+		| 'TF'
+		| 'TG'
+		| 'TH'
+		| 'TJ'
+		| 'TK'
+		| 'TL'
+		| 'TM'
+		| 'TN'
+		| 'TO'
+		| 'TR'
+		| 'TT'
+		| 'TV'
+		| 'TW'
+		| 'TZ'
+		| 'UA'
+		| 'UG'
+		| 'UM'
+		| 'US'
+		| 'UY'
+		| 'UZ'
+		| 'VA'
+		| 'VC'
+		| 'VE'
+		| 'VG'
+		| 'VI'
+		| 'VN'
+		| 'VU'
+		| 'WF'
+		| 'WS'
+		| 'YE'
+		| 'YT'
+		| 'ZA'
+		| 'ZM'
+		| 'ZW';
+	/** For `ads`. `ACTIVE` reads ads that run now, `INACTIVE` reads ads that stopped, and `ALL` reads both. Leaving it out reads `ALL`. */
+	ads_status?: 'ALL' | 'ACTIVE' | 'INACTIVE';
+	/** For `ads`. Only ads in one format: `IMAGE`, `VIDEO`, `MEME` (an image with text on it), `IMAGE_AND_MEME` for both, or `NONE` for ads with no image or video. Leaving it out reads `ALL`. */
+	ads_media_type?: 'ALL' | 'IMAGE' | 'VIDEO' | 'MEME' | 'IMAGE_AND_MEME' | 'NONE';
+	/** For `ads`. The order of the ads. `relevancy_monthly_grouped`, the default, lists the newest month's ads first, and `total_impressions` asks for the ads with the most impressions first. `days_active` lists the ads that ran the most days first. The Ad Library has no such order, so the call reads the ads with the most impressions and orders the ones it read. */
+	ads_sort_by?: 'relevancy_monthly_grouped' | 'total_impressions' | 'days_active';
+	/** For `ads`. Only ads the advertiser declared in one special category: `POLITICAL_AND_ISSUE_ADS` (elections, politics and social issues), `HOUSING_ADS`, `EMPLOYMENT_ADS` or `CREDIT_ADS`. Leaving it out reads `ALL`. */
+	ads_ad_category?: 'ALL' | 'POLITICAL_AND_ISSUE_ADS' | 'HOUSING_ADS' | 'EMPLOYMENT_ADS' | 'CREDIT_ADS';
+	/** For `ads`. Only ads that ran on at least one of these Meta apps, comma-separated, such as `instagram,threads`. */
+	ads_platforms?: 'facebook' | 'instagram' | 'audience_network' | 'messenger' | 'whatsapp' | 'threads';
+	/** For `ads`. Only ads written in one of these languages, as two-letter codes, comma-separated, such as `en,es`. */
+	ads_languages?: string;
+	/** For `ads`. Only ads paid for by this name, written as the ad's `Paid for by` line writes it. It needs `ad_category=POLITICAL_AND_ISSUE_ADS`. */
+	ads_payer?: string;
+	/** For `ads`. Only ads shown in one of these states or regions, by name, comma-separated, such as `Texas,Ohio`. It needs `ad_category=POLITICAL_AND_ISSUE_ADS`. */
+	ads_regions?: string;
+	/** For `ads`. Only ads whose estimated audience is one of these sizes, comma-separated, such as `500k-1m,over-1m`. It needs `ad_category=POLITICAL_AND_ISSUE_ADS`. */
+	ads_audience_sizes?: '100-1k' | '1k-5k' | '5k-10k' | '10k-50k' | '50k-100k' | '100k-500k' | '500k-1m' | 'over-1m';
+	/** For `ads`. Only this advertiser's ads that match these words, 1 to 500 characters. */
+	ads_query?: string;
+	/** For `ads`. Ads to leave out, as numeric `ad_archive_id`s, comma-separated, at most 500. Send the ads you already have, and the call reads past them to ads that are new to you. */
+	ads_exclude_ids?: string;
+	/** For `about`. The country `political_spend` counts the money spent on ads in, as a two-letter code such as `GB`. Meta answers no spend for `ALL`. Leaving it out reads `US`. */
+	about_country?:
+		| 'ALL'
+		| 'AD'
+		| 'AE'
+		| 'AF'
+		| 'AG'
+		| 'AI'
+		| 'AL'
+		| 'AM'
+		| 'AO'
+		| 'AQ'
+		| 'AR'
+		| 'AS'
+		| 'AT'
+		| 'AU'
+		| 'AW'
+		| 'AX'
+		| 'AZ'
+		| 'BA'
+		| 'BB'
+		| 'BD'
+		| 'BE'
+		| 'BF'
+		| 'BG'
+		| 'BH'
+		| 'BI'
+		| 'BJ'
+		| 'BL'
+		| 'BM'
+		| 'BN'
+		| 'BO'
+		| 'BQ'
+		| 'BR'
+		| 'BS'
+		| 'BT'
+		| 'BV'
+		| 'BW'
+		| 'BY'
+		| 'BZ'
+		| 'CA'
+		| 'CC'
+		| 'CD'
+		| 'CF'
+		| 'CG'
+		| 'CH'
+		| 'CI'
+		| 'CK'
+		| 'CL'
+		| 'CM'
+		| 'CN'
+		| 'CO'
+		| 'CR'
+		| 'CU'
+		| 'CV'
+		| 'CW'
+		| 'CX'
+		| 'CY'
+		| 'CZ'
+		| 'DE'
+		| 'DJ'
+		| 'DK'
+		| 'DM'
+		| 'DO'
+		| 'DZ'
+		| 'EC'
+		| 'EE'
+		| 'EG'
+		| 'EH'
+		| 'ER'
+		| 'ES'
+		| 'ET'
+		| 'FI'
+		| 'FJ'
+		| 'FK'
+		| 'FM'
+		| 'FO'
+		| 'FR'
+		| 'GA'
+		| 'GB'
+		| 'GD'
+		| 'GE'
+		| 'GF'
+		| 'GG'
+		| 'GH'
+		| 'GI'
+		| 'GL'
+		| 'GM'
+		| 'GN'
+		| 'GP'
+		| 'GQ'
+		| 'GR'
+		| 'GS'
+		| 'GT'
+		| 'GU'
+		| 'GW'
+		| 'GY'
+		| 'HK'
+		| 'HM'
+		| 'HN'
+		| 'HR'
+		| 'HT'
+		| 'HU'
+		| 'ID'
+		| 'IE'
+		| 'IL'
+		| 'IM'
+		| 'IN'
+		| 'IO'
+		| 'IQ'
+		| 'IR'
+		| 'IS'
+		| 'IT'
+		| 'JE'
+		| 'JM'
+		| 'JO'
+		| 'JP'
+		| 'KE'
+		| 'KG'
+		| 'KH'
+		| 'KI'
+		| 'KM'
+		| 'KN'
+		| 'KP'
+		| 'KR'
+		| 'KW'
+		| 'KY'
+		| 'KZ'
+		| 'LA'
+		| 'LB'
+		| 'LC'
+		| 'LI'
+		| 'LK'
+		| 'LR'
+		| 'LS'
+		| 'LT'
+		| 'LU'
+		| 'LV'
+		| 'LY'
+		| 'MA'
+		| 'MC'
+		| 'MD'
+		| 'ME'
+		| 'MF'
+		| 'MG'
+		| 'MH'
+		| 'MK'
+		| 'ML'
+		| 'MM'
+		| 'MN'
+		| 'MO'
+		| 'MP'
+		| 'MQ'
+		| 'MR'
+		| 'MS'
+		| 'MT'
+		| 'MU'
+		| 'MV'
+		| 'MW'
+		| 'MX'
+		| 'MY'
+		| 'MZ'
+		| 'NA'
+		| 'NC'
+		| 'NE'
+		| 'NF'
+		| 'NG'
+		| 'NI'
+		| 'NL'
+		| 'NO'
+		| 'NP'
+		| 'NR'
+		| 'NU'
+		| 'NZ'
+		| 'OM'
+		| 'PA'
+		| 'PE'
+		| 'PF'
+		| 'PG'
+		| 'PH'
+		| 'PK'
+		| 'PL'
+		| 'PM'
+		| 'PN'
+		| 'PR'
+		| 'PS'
+		| 'PT'
+		| 'PW'
+		| 'PY'
+		| 'QA'
+		| 'RE'
+		| 'RO'
+		| 'RS'
+		| 'RU'
+		| 'RW'
+		| 'SA'
+		| 'SB'
+		| 'SC'
+		| 'SD'
+		| 'SE'
+		| 'SG'
+		| 'SH'
+		| 'SI'
+		| 'SJ'
+		| 'SK'
+		| 'SL'
+		| 'SM'
+		| 'SN'
+		| 'SO'
+		| 'SR'
+		| 'SS'
+		| 'ST'
+		| 'SV'
+		| 'SX'
+		| 'SY'
+		| 'SZ'
+		| 'TC'
+		| 'TD'
+		| 'TF'
+		| 'TG'
+		| 'TH'
+		| 'TJ'
+		| 'TK'
+		| 'TL'
+		| 'TM'
+		| 'TN'
+		| 'TO'
+		| 'TR'
+		| 'TT'
+		| 'TV'
+		| 'TW'
+		| 'TZ'
+		| 'UA'
+		| 'UG'
+		| 'UM'
+		| 'US'
+		| 'UY'
+		| 'UZ'
+		| 'VA'
+		| 'VC'
+		| 'VE'
+		| 'VG'
+		| 'VI'
+		| 'VN'
+		| 'VU'
+		| 'WF'
+		| 'WS'
+		| 'YE'
+		| 'YT'
+		| 'ZA'
+		| 'ZM'
+		| 'ZW';
+	/** For `targeting`. How many days back to count the ads: `7`, `30` or `90`. Leaving it out reads `90`. */
+	targeting_period_days?: '7' | '30' | '90';
+	/** For `ads_count`. The search text to count ads for, 1 to 500 characters. Beside an advertiser it counts only that advertiser's ads that match these words. */
+	ads_count_query?: string;
+	/** For `ads_count`. Ads shown in the US, unless you send another country here, as a two-letter code such as `GB`, or `ALL` for every country. */
+	ads_count_country?:
+		| 'ALL'
+		| 'AD'
+		| 'AE'
+		| 'AF'
+		| 'AG'
+		| 'AI'
+		| 'AL'
+		| 'AM'
+		| 'AO'
+		| 'AQ'
+		| 'AR'
+		| 'AS'
+		| 'AT'
+		| 'AU'
+		| 'AW'
+		| 'AX'
+		| 'AZ'
+		| 'BA'
+		| 'BB'
+		| 'BD'
+		| 'BE'
+		| 'BF'
+		| 'BG'
+		| 'BH'
+		| 'BI'
+		| 'BJ'
+		| 'BL'
+		| 'BM'
+		| 'BN'
+		| 'BO'
+		| 'BQ'
+		| 'BR'
+		| 'BS'
+		| 'BT'
+		| 'BV'
+		| 'BW'
+		| 'BY'
+		| 'BZ'
+		| 'CA'
+		| 'CC'
+		| 'CD'
+		| 'CF'
+		| 'CG'
+		| 'CH'
+		| 'CI'
+		| 'CK'
+		| 'CL'
+		| 'CM'
+		| 'CN'
+		| 'CO'
+		| 'CR'
+		| 'CU'
+		| 'CV'
+		| 'CW'
+		| 'CX'
+		| 'CY'
+		| 'CZ'
+		| 'DE'
+		| 'DJ'
+		| 'DK'
+		| 'DM'
+		| 'DO'
+		| 'DZ'
+		| 'EC'
+		| 'EE'
+		| 'EG'
+		| 'EH'
+		| 'ER'
+		| 'ES'
+		| 'ET'
+		| 'FI'
+		| 'FJ'
+		| 'FK'
+		| 'FM'
+		| 'FO'
+		| 'FR'
+		| 'GA'
+		| 'GB'
+		| 'GD'
+		| 'GE'
+		| 'GF'
+		| 'GG'
+		| 'GH'
+		| 'GI'
+		| 'GL'
+		| 'GM'
+		| 'GN'
+		| 'GP'
+		| 'GQ'
+		| 'GR'
+		| 'GS'
+		| 'GT'
+		| 'GU'
+		| 'GW'
+		| 'GY'
+		| 'HK'
+		| 'HM'
+		| 'HN'
+		| 'HR'
+		| 'HT'
+		| 'HU'
+		| 'ID'
+		| 'IE'
+		| 'IL'
+		| 'IM'
+		| 'IN'
+		| 'IO'
+		| 'IQ'
+		| 'IR'
+		| 'IS'
+		| 'IT'
+		| 'JE'
+		| 'JM'
+		| 'JO'
+		| 'JP'
+		| 'KE'
+		| 'KG'
+		| 'KH'
+		| 'KI'
+		| 'KM'
+		| 'KN'
+		| 'KP'
+		| 'KR'
+		| 'KW'
+		| 'KY'
+		| 'KZ'
+		| 'LA'
+		| 'LB'
+		| 'LC'
+		| 'LI'
+		| 'LK'
+		| 'LR'
+		| 'LS'
+		| 'LT'
+		| 'LU'
+		| 'LV'
+		| 'LY'
+		| 'MA'
+		| 'MC'
+		| 'MD'
+		| 'ME'
+		| 'MF'
+		| 'MG'
+		| 'MH'
+		| 'MK'
+		| 'ML'
+		| 'MM'
+		| 'MN'
+		| 'MO'
+		| 'MP'
+		| 'MQ'
+		| 'MR'
+		| 'MS'
+		| 'MT'
+		| 'MU'
+		| 'MV'
+		| 'MW'
+		| 'MX'
+		| 'MY'
+		| 'MZ'
+		| 'NA'
+		| 'NC'
+		| 'NE'
+		| 'NF'
+		| 'NG'
+		| 'NI'
+		| 'NL'
+		| 'NO'
+		| 'NP'
+		| 'NR'
+		| 'NU'
+		| 'NZ'
+		| 'OM'
+		| 'PA'
+		| 'PE'
+		| 'PF'
+		| 'PG'
+		| 'PH'
+		| 'PK'
+		| 'PL'
+		| 'PM'
+		| 'PN'
+		| 'PR'
+		| 'PS'
+		| 'PT'
+		| 'PW'
+		| 'PY'
+		| 'QA'
+		| 'RE'
+		| 'RO'
+		| 'RS'
+		| 'RU'
+		| 'RW'
+		| 'SA'
+		| 'SB'
+		| 'SC'
+		| 'SD'
+		| 'SE'
+		| 'SG'
+		| 'SH'
+		| 'SI'
+		| 'SJ'
+		| 'SK'
+		| 'SL'
+		| 'SM'
+		| 'SN'
+		| 'SO'
+		| 'SR'
+		| 'SS'
+		| 'ST'
+		| 'SV'
+		| 'SX'
+		| 'SY'
+		| 'SZ'
+		| 'TC'
+		| 'TD'
+		| 'TF'
+		| 'TG'
+		| 'TH'
+		| 'TJ'
+		| 'TK'
+		| 'TL'
+		| 'TM'
+		| 'TN'
+		| 'TO'
+		| 'TR'
+		| 'TT'
+		| 'TV'
+		| 'TW'
+		| 'TZ'
+		| 'UA'
+		| 'UG'
+		| 'UM'
+		| 'US'
+		| 'UY'
+		| 'UZ'
+		| 'VA'
+		| 'VC'
+		| 'VE'
+		| 'VG'
+		| 'VI'
+		| 'VN'
+		| 'VU'
+		| 'WF'
+		| 'WS'
+		| 'YE'
+		| 'YT'
+		| 'ZA'
+		| 'ZM'
+		| 'ZW';
+	/** For `ads_count`. `ACTIVE` reads ads that run now, `INACTIVE` reads ads that stopped, and `ALL` reads both. Leaving it out reads `ALL`. */
+	ads_count_status?: 'ALL' | 'ACTIVE' | 'INACTIVE';
+	/** For `ads_count`. Only ads in one format: `IMAGE`, `VIDEO`, `MEME` (an image with text on it), `IMAGE_AND_MEME` for both, or `NONE` for ads with no image or video. Leaving it out reads `ALL`. */
+	ads_count_media_type?: 'ALL' | 'IMAGE' | 'VIDEO' | 'MEME' | 'IMAGE_AND_MEME' | 'NONE';
+	/** For `ads_count`. Only ads the advertiser declared in one special category: `POLITICAL_AND_ISSUE_ADS` (elections, politics and social issues), `HOUSING_ADS`, `EMPLOYMENT_ADS` or `CREDIT_ADS`. Leaving it out reads `ALL`. */
+	ads_count_ad_category?: 'ALL' | 'POLITICAL_AND_ISSUE_ADS' | 'HOUSING_ADS' | 'EMPLOYMENT_ADS' | 'CREDIT_ADS';
+	/** For `ads_count`. Only ads that ran on at least one of these Meta apps, comma-separated, such as `instagram,threads`. */
+	ads_count_platforms?: 'facebook' | 'instagram' | 'audience_network' | 'messenger' | 'whatsapp' | 'threads';
+	/** For `ads_count`. Only ads written in one of these languages, as two-letter codes, comma-separated, such as `en,es`. */
+	ads_count_languages?: string;
+	/** For `ads_count`. Only ads paid for by this name, written as the ad's `Paid for by` line writes it. It needs `ad_category=POLITICAL_AND_ISSUE_ADS`. */
+	ads_count_payer?: string;
+	/** For `ads_count`. Only ads shown in one of these states or regions, by name, comma-separated, such as `Texas,Ohio`. It needs `ad_category=POLITICAL_AND_ISSUE_ADS`. */
+	ads_count_regions?: string;
+	/** For `ads_count`. Only ads whose estimated audience is one of these sizes, comma-separated, such as `500k-1m,over-1m`. It needs `ad_category=POLITICAL_AND_ISSUE_ADS`. */
+	ads_count_audience_sizes?:
+		'100-1k' | '1k-5k' | '5k-10k' | '10k-50k' | '50k-100k' | '100k-500k' | '500k-1m' | 'over-1m';
+	/** An HTTPS URL that gets a POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. This call takes no `Idempotency-Key`, so sending it again is a new call: it is charged again and starts its own jobs. */
 	callback_url?: string;
 	/** The `Authorization` header of the POST to `callback_url`, such as `Bearer <your secret>`. The client sends it in the `Callback-Authorization` header, never in the URL. */
 	callback_authorization?: string;
@@ -3572,10 +15466,18 @@ export interface MetaAdsAdvertiserOptions extends MetaAdsAdvertiserParts {
 
 /** The `data` of a `/v2/meta_ads/advertiser` answer: each part you asked for under its key, null when it failed. */
 export interface MetaAdsAdvertiserData {
-	/** Advertiser details: The Page the Ad Library matches best: name, category, Page likes and Page id. $0.0009. Default. */
+	/** Advertiser details: The Page the Ad Library matches best: name, category, Page likes and Page id. $0.0001. Default. */
 	advertiser?: MetaAdvertiser | null;
-	/** Their ads: The advertiser's ads, in the Ad Library's order. $0.156062 per 1,000 distinct ads. With no count it reads 20 ads (about 16 s); a call answers up to 380 (about 286 s) and runs a larger count as a job. Takes `ads:raw`. Default. */
+	/** Their ads: The advertiser's ads shown in the US, in the Ad Library's order, or in every country with `ads_country=ALL`. `ads:10` is one page of the Ad Library and answers about a second faster than the default 20. $0.027 per 1,000 distinct ads, at least 5 a call. With no count it reads 20 ads (about 4 s); a call answers up to 310 (about 117 s) and runs a larger count as a job. Takes `ads_since` and `ads_until`. Takes `ads:raw`. Default. */
 	ads?: Page<MetaAd> | null;
+	/** About the Page: Its confirmed owner, when it was created and renamed, where its admins are, its other Pages and its political ad spend. $0.00057. Takes `about:raw`. */
+	about?: MetaAdvertiserAbout | null;
+	/** Ad targeting: Whom its political and issue ads were targeted at: gender, age, place, language and interests. Meta shows it for those ads alone. $0.0010. Takes `targeting:raw`. */
+	targeting?: MetaAdvertiserAudience | null;
+	/** Ad count: How many ads shown in the US it has in the Ad Library, without reading them, or in every country with `ads_count_country=ALL`. $0.00074. Takes `ads_count:raw`. */
+	ads_count?: MetaAdsCount | null;
+	/** Email: The best business email we find for the advertiser, from its Page's Instagram account, else from the website most of its ads show. An answer with no email is not billed. With no email and a `run.partial_reason`, the search is not finished, because some pages were not read yet. Call again in about 30 seconds or use `email:thorough`. $0.0200. */
+	email?: ContactFindResult | null;
 }
 
 export type MetaAdsAdvertiserAnswer<O = {}> = SubjectAnswer<
@@ -3585,24 +15487,59 @@ export type MetaAdsAdvertiserAnswer<O = {}> = SubjectAnswer<
 
 export type MetaAdsAdvertiserItemsOptions = Omit<
 	MetaAdsAdvertiserOptions,
-	'advertiser' | 'cursor' | 'callback_url' | 'callback_authorization'
+	'advertiser' | 'about' | 'targeting' | 'ads_count' | 'email' | 'cursor' | 'callback_url' | 'callback_authorization'
 >;
 
 export type MetaAdsAdResponse = {
+	/** Each part you asked for, under its name. */
 	data: {
-		/** Ad details */
+		/** Copy, creatives, run dates, call to action, platforms and, for a political ad, its spend and disclaimer. */
 		ad?: MetaAd | null;
+		/** How many accounts the ad reached in the EU, the UK and Brazil by country, age and gender, whom it targeted and who paid for it. */
+		audience?: MetaAdDetails | null;
+		/** The products on the page the ad links to, each with its price, stock, brand and reviews. */
+		products?: MetaAdProducts | null;
+		/** Every ad that shares its creative and text, each with its own run dates and platforms. */
+		versions?: {
+			/** The ads, each once. */
+			items: Array<MetaAd>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
 	};
 	meta: V2Meta;
 	/** Present when a part failed. A failed part is not billed. A part that answered stored data in place of a failed live read is billed as a saved read and is not listed here: its `live_error` in `meta.parts` names the failure. */
 	errors?: Array<V2PartError>;
+	/** Present when a list’s count is past what one call answers. The list in `data` holds the items this call answered, and each job here reads the rest of its `part`. */
+	jobs?: Array<
+		V2Job & {
+			/** The list the job reads the rest of, as `include` names it. */
+			part: string;
+		}
+	>;
 };
 
 /** The parts of `/v2/meta_ads/ad` to read, each by its own option. */
 export interface MetaAdsAdParts {
-	/** Ad details: Copy, creatives, run dates, call to action, platforms and, for a political ad, its spend and disclaimer. $0.0022. Default. `true` reads it. */
+	/** Ad details: Copy, creatives, run dates, call to action, platforms and, for a political ad, its spend and disclaimer. $0.00065. Takes `ad:raw`. Default. `true` reads it. */
 	ad?: boolean;
+	/** Reach and payer: How many accounts the ad reached in the EU, the UK and Brazil by country, age and gender, whom it targeted and who paid for it. $0.0010. Takes `audience:raw`. `true` reads it. */
+	audience?: boolean;
+	/** Products: The products on the page the ad links to, each with its price, stock, brand and reviews. $0.0048. `true` reads it. */
+	products?: boolean;
+	/** Ad versions: Every ad that shares its creative and text, each with its own run dates and platforms. $0.076 per 1,000 distinct ads, at least 5 a call. With no count it reads 20 ads (about 15 s); a call answers up to 400 (about 288 s) and runs a larger count as a job. Takes `versions:raw`. `true` reads its default count, and a number reads that many. */
+	versions?: boolean | number;
 }
+
+export type MetaAdsAdRawPart = 'ad' | 'audience' | 'versions';
+
+export type MetaAdsAdListPart = 'versions';
 
 /** The options of `/v2/meta_ads/ad`: its parts, and how to read them. */
 export interface MetaAdsAdOptions extends MetaAdsAdParts {
@@ -3612,23 +15549,322 @@ export interface MetaAdsAdOptions extends MetaAdsAdParts {
 	url?: string;
 	/** The ad's numeric Ad Library id. */
 	ad_archive_id?: string;
+	/** `true`, or a list of parts, to read those parts as the platform sent them. Each one answers a plain JSON object. */
+	raw?: true | readonly MetaAdsAdRawPart[];
 	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
-	cached?: Cached | { readonly [K in 'ad']?: Cached };
+	cached?: Cached | { readonly [K in 'ad' | 'audience' | 'products' | 'versions']?: Cached };
+	/** The `next_cursor` of an earlier answer, with `include` naming that one list. */
+	cursor?: string;
+	/** For `versions`. `ACTIVE` reads ads that run now, `INACTIVE` reads ads that stopped, and `ALL` reads both. Leaving it out reads `ALL`. */
+	versions_status?: 'ALL' | 'ACTIVE' | 'INACTIVE';
+	/** An HTTPS URL that gets a POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. This call takes no `Idempotency-Key`, so sending it again is a new call: it is charged again and starts its own jobs. */
+	callback_url?: string;
+	/** The `Authorization` header of the POST to `callback_url`, such as `Bearer <your secret>`. The client sends it in the `Callback-Authorization` header, never in the URL. */
+	callback_authorization?: string;
 	/** The API's comma list of parts, such as `'account,posts:20'`, in place of the part options. Not together with them. */
 	include?: string;
 }
 
 /** The `data` of a `/v2/meta_ads/ad` answer: each part you asked for under its key, null when it failed. */
 export interface MetaAdsAdData {
-	/** Ad details: Copy, creatives, run dates, call to action, platforms and, for a political ad, its spend and disclaimer. $0.0022. Default. */
+	/** Ad details: Copy, creatives, run dates, call to action, platforms and, for a political ad, its spend and disclaimer. $0.00065. Takes `ad:raw`. Default. */
 	ad?: MetaAd | null;
+	/** Reach and payer: How many accounts the ad reached in the EU, the UK and Brazil by country, age and gender, whom it targeted and who paid for it. $0.0010. Takes `audience:raw`. */
+	audience?: MetaAdDetails | null;
+	/** Products: The products on the page the ad links to, each with its price, stock, brand and reviews. $0.0048. */
+	products?: MetaAdProducts | null;
+	/** Ad versions: Every ad that shares its creative and text, each with its own run dates and platforms. $0.076 per 1,000 distinct ads, at least 5 a call. With no count it reads 20 ads (about 15 s); a call answers up to 400 (about 288 s) and runs a larger count as a job. Takes `versions:raw`. */
+	versions?: Page<MetaAd> | null;
 }
 
-export type MetaAdsAdAnswer<O = {}> = SubjectAnswer<MetaAdsAdResponse, Answered<MetaAdsAdData, O, never>>;
+export type MetaAdsAdAnswer<O = {}> = SubjectAnswer<MetaAdsAdResponse, Answered<MetaAdsAdData, O, MetaAdsAdRawPart>>;
+
+export type MetaAdsAdItemsOptions = Omit<
+	MetaAdsAdOptions,
+	'ad' | 'audience' | 'products' | 'cursor' | 'callback_url' | 'callback_authorization'
+>;
+
+export type TikTokShopProductResponse = {
+	/** Each part you asked for, under its name. */
+	data: {
+		/** Title, price, each variant with its stock, rating with the reviews per star, units sold, category and the shop that sells it. */
+		product?: TikTokShopProduct | null;
+		/** The TikTok videos that sell the product, most played first, each with its creator, plays, likes, comments and TikTok's paid or affiliate label. */
+		videos?: {
+			/**
+			 * The videos on this page that sell the product, shop or creator's products. Empty when we
+			 * know none.
+			 */
+			items: Array<TikTokShopVideo>;
+			/**
+			 * How many videos the whole list holds, every page together. Null when the answer was saved
+			 * before we counted them.
+			 */
+			total?: number | null;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True when there is a next page. */
+			has_more: boolean;
+		} | null;
+		/** The creators whose videos sell the product, most selling videos first, each with followers, videos and plays. */
+		creators?: {
+			/**
+			 * The creators on this page whose videos sell the product or the shop's products. Empty
+			 * when we know none.
+			 */
+			items: Array<TikTokShopAffiliate>;
+			/**
+			 * How many creators the whole list holds, every page together. Null when the answer was saved
+			 * before we counted them.
+			 */
+			total?: number | null;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True when there is a next page. */
+			has_more: boolean;
+		} | null;
+	};
+	meta: V2Meta;
+	/** Present when a part failed. A failed part is not billed. A part that answered stored data in place of a failed live read is billed as a saved read and is not listed here: its `live_error` in `meta.parts` names the failure. */
+	errors?: Array<V2PartError>;
+};
+
+/** The parts of `/v2/tiktok_shop/product` to read, each by its own option. */
+export interface TikTokShopProductParts {
+	/** Product details: Title, price, each variant with its stock, rating with the reviews per star, units sold, category and the shop that sells it. $0.0001 from saved data, $0.00016 when read live. Default. `true` reads it. */
+	product?: boolean;
+	/** Videos that sell it: The TikTok videos that sell the product, most played first, each with its creator, plays, likes, comments and TikTok's paid or affiliate label. $0.001 per 1,000 videos, billed as 100 at least. With no count it reads 20 videos, and `next_cursor` reads on. Default. `true` reads its default count, and a number reads that many. */
+	videos?: boolean | number;
+	/** Creators: The creators whose videos sell the product, most selling videos first, each with followers, videos and plays. $0.001 per 1,000 creators, billed as 100 at least. With no count it reads 20 creators, and `next_cursor` reads on. `true` reads its default count, and a number reads that many. */
+	creators?: boolean | number;
+}
+
+export type TikTokShopProductListPart = 'videos' | 'creators';
+
+/** The options of `/v2/tiktok_shop/product`: its parts, and how to read them. */
+export interface TikTokShopProductOptions extends TikTokShopProductParts {
+	/** The product's numeric id or its page link, such as `https://shop.tiktok.com/us/pdp/1731267109549150873`. */
+	product_id?: string;
+	/** A link instead of `product_id`, read the same way. */
+	url?: string;
+	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
+	cached?: Cached | { readonly [K in 'product' | 'videos' | 'creators']?: Cached };
+	/** A comma list of files to save for the included parts: `thumbnail`, `image`, `video`. Each item links its saved files under `files`. Each saved file’s link stops working at the Unix time in its `e` parameter, so download the files you keep. Leave this parameter out to use the platform links instead. */
+	files?: 'thumbnail' | 'image' | 'video' | ReadonlyArray<'thumbnail' | 'image' | 'video'>;
+	/** Read from an address in this country. Optional. A two-letter ISO 3166-1 code in any case; TikTok Shop products are read only in US, GB, SG, MY, TH, VN, PH, ID, MX, JP, so another code answers 400. The product is read in that market from a proxy address there. Left out, a product we hold is read in its own market, and anything else in US. */
+	region?: 'GB' | 'ID' | 'JP' | 'MX' | 'MY' | 'PH' | 'SG' | 'TH' | 'US' | 'VN';
+	/** The `next_cursor` of an earlier answer, with `include` naming that one list. */
+	cursor?: string;
+	/** The API's comma list of parts, such as `'account,posts:20'`, in place of the part options. Not together with them. */
+	include?: string;
+}
+
+/** The `data` of a `/v2/tiktok_shop/product` answer: each part you asked for under its key, null when it failed. */
+export interface TikTokShopProductData {
+	/** Product details: Title, price, each variant with its stock, rating with the reviews per star, units sold, category and the shop that sells it. $0.0001 from saved data, $0.00016 when read live. Default. */
+	product?: TikTokShopProduct | null;
+	/** Videos that sell it: The TikTok videos that sell the product, most played first, each with its creator, plays, likes, comments and TikTok's paid or affiliate label. $0.001 per 1,000 videos, billed as 100 at least. With no count it reads 20 videos, and `next_cursor` reads on. Default. */
+	videos?: Page<TikTokShopVideo> | null;
+	/** Creators: The creators whose videos sell the product, most selling videos first, each with followers, videos and plays. $0.001 per 1,000 creators, billed as 100 at least. With no count it reads 20 creators, and `next_cursor` reads on. */
+	creators?: Page<TikTokShopAffiliate> | null;
+}
+
+export type TikTokShopProductAnswer<O = {}> = SubjectAnswer<
+	TikTokShopProductResponse,
+	Answered<TikTokShopProductData, O, never>
+>;
+
+export type TikTokShopProductItemsOptions = Omit<TikTokShopProductOptions, 'product' | 'cursor'>;
+
+export type TikTokShopShopResponse = {
+	/** Each part you asked for, under its name. */
+	data: {
+		/** Name, logo, rating, followers, business name and address, units sold and top products. */
+		shop?: TikTokShopShop | null;
+		/** The products of the shop we have read, most sold first, each with its price, rating and units sold. `on_sell_product_count` in the `shop` part says how many it has on sale. */
+		products?: {
+			/** The shop's products on this page, in the order you asked for. Empty when we hold none. */
+			items: Array<TikTokShopProductCard>;
+			/**
+			 * How many products the whole list holds, every page together. Null when the answer was saved
+			 * before we counted them.
+			 */
+			total?: number | null;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True when there is a next page. */
+			has_more: boolean;
+		} | null;
+		/** The creators of the selling videos we have read, most selling videos first, each with followers, videos and plays. */
+		creators?: {
+			/**
+			 * The creators on this page whose videos sell the product or the shop's products. Empty
+			 * when we know none.
+			 */
+			items: Array<TikTokShopAffiliate>;
+			/**
+			 * How many creators the whole list holds, every page together. Null when the answer was saved
+			 * before we counted them.
+			 */
+			total?: number | null;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True when there is a next page. */
+			has_more: boolean;
+		} | null;
+		/** The selling videos we have read, most played first, each with its creator, plays, likes, comments and TikTok's paid or affiliate label. */
+		videos?: {
+			/**
+			 * The videos on this page that sell the product, shop or creator's products. Empty when we
+			 * know none.
+			 */
+			items: Array<TikTokShopVideo>;
+			/**
+			 * How many videos the whole list holds, every page together. Null when the answer was saved
+			 * before we counted them.
+			 */
+			total?: number | null;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True when there is a next page. */
+			has_more: boolean;
+		} | null;
+	};
+	meta: V2Meta;
+	/** Present when a part failed. A failed part is not billed. A part that answered stored data in place of a failed live read is billed as a saved read and is not listed here: its `live_error` in `meta.parts` names the failure. */
+	errors?: Array<V2PartError>;
+};
+
+/** The parts of `/v2/tiktok_shop/shop` to read, each by its own option. */
+export interface TikTokShopShopParts {
+	/** Shop details: Name, logo, rating, followers, business name and address, units sold and top products. $0.0001 from saved data, $0.00035 when read live. Default. `true` reads it. */
+	shop?: boolean;
+	/** Products: The products of the shop we have read, most sold first, each with its price, rating and units sold. `on_sell_product_count` in the `shop` part says how many it has on sale. $0.001 per 1,000 products, billed as 100 at least. With no count it reads 20 products, and `next_cursor` reads on. Default. `true` reads its default count, and a number reads that many. */
+	products?: boolean | number;
+	/** Creators: The creators of the selling videos we have read, most selling videos first, each with followers, videos and plays. $0.001 per 1,000 creators, billed as 100 at least. With no count it reads 20 creators, and `next_cursor` reads on. `true` reads its default count, and a number reads that many. */
+	creators?: boolean | number;
+	/** Selling videos: The selling videos we have read, most played first, each with its creator, plays, likes, comments and TikTok's paid or affiliate label. $0.001 per 1,000 videos, billed as 100 at least. With no count it reads 20 videos, and `next_cursor` reads on. `true` reads its default count, and a number reads that many. */
+	videos?: boolean | number;
+}
+
+export type TikTokShopShopListPart = 'products' | 'creators' | 'videos';
+
+/** The options of `/v2/tiktok_shop/shop`: its parts, and how to read them. */
+export interface TikTokShopShopOptions extends TikTokShopShopParts {
+	/** The shop's numeric seller id or its store link, such as `https://www.tiktok.com/shop/store/hismile-us/7495993271965420185`. */
+	seller_id?: string;
+	/** A link instead of `seller_id`, read the same way. */
+	url?: string;
+	/** A comma list of files to save for the included parts: `thumbnail`, `image`, `video`. Each item links its saved files under `files`. Each saved file’s link stops working at the Unix time in its `e` parameter, so download the files you keep. Leave this parameter out to use the platform links instead. */
+	files?: 'thumbnail' | 'image' | 'video' | ReadonlyArray<'thumbnail' | 'image' | 'video'>;
+	/** Read from an address in this country. Optional. A two-letter ISO 3166-1 code in any case; TikTok Shop's shops are read only in US, GB, so another code answers 400. */
+	region?: 'GB' | 'US';
+	/** The `next_cursor` of an earlier answer, with `include` naming that one list. */
+	cursor?: string;
+	/** The API's comma list of parts, such as `'account,posts:20'`, in place of the part options. Not together with them. */
+	include?: string;
+}
+
+/** The `data` of a `/v2/tiktok_shop/shop` answer: each part you asked for under its key, null when it failed. */
+export interface TikTokShopShopData {
+	/** Shop details: Name, logo, rating, followers, business name and address, units sold and top products. $0.0001 from saved data, $0.00035 when read live. Default. */
+	shop?: TikTokShopShop | null;
+	/** Products: The products of the shop we have read, most sold first, each with its price, rating and units sold. `on_sell_product_count` in the `shop` part says how many it has on sale. $0.001 per 1,000 products, billed as 100 at least. With no count it reads 20 products, and `next_cursor` reads on. Default. */
+	products?: Page<TikTokShopProductCard> | null;
+	/** Creators: The creators of the selling videos we have read, most selling videos first, each with followers, videos and plays. $0.001 per 1,000 creators, billed as 100 at least. With no count it reads 20 creators, and `next_cursor` reads on. */
+	creators?: Page<TikTokShopAffiliate> | null;
+	/** Selling videos: The selling videos we have read, most played first, each with its creator, plays, likes, comments and TikTok's paid or affiliate label. $0.001 per 1,000 videos, billed as 100 at least. With no count it reads 20 videos, and `next_cursor` reads on. */
+	videos?: Page<TikTokShopVideo> | null;
+}
+
+export type TikTokShopShopAnswer<O = {}> = SubjectAnswer<
+	TikTokShopShopResponse,
+	Answered<TikTokShopShopData, O, never>
+>;
+
+export type TikTokShopShopItemsOptions = Omit<TikTokShopShopOptions, 'shop' | 'cursor'>;
+
+export type TikTokShopCreatorResponse = {
+	/** Each part you asked for, under its name. */
+	data: {
+		/** Name, avatar, followers, likes and video count, with the shops and products their videos sell. */
+		creator?: TikTokShopCreator | null;
+		/** The creator's videos that sell a TikTok Shop product, most played first, each with plays, likes, comments and TikTok's paid or affiliate label. */
+		videos?: {
+			/**
+			 * The videos on this page that sell the product, shop or creator's products. Empty when we
+			 * know none.
+			 */
+			items: Array<TikTokShopVideo>;
+			/**
+			 * How many videos the whole list holds, every page together. Null when the answer was saved
+			 * before we counted them.
+			 */
+			total?: number | null;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True when there is a next page. */
+			has_more: boolean;
+		} | null;
+		/** The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. With no email and a `run.partial_reason`, the search is not finished, because some pages were not read yet. Call again in about 30 seconds or use `email:thorough`. */
+		email?: ContactFindResult | null;
+	};
+	meta: V2Meta;
+	/** Present when a part failed. A failed part is not billed. A part that answered stored data in place of a failed live read is billed as a saved read and is not listed here: its `live_error` in `meta.parts` names the failure. */
+	errors?: Array<V2PartError>;
+};
+
+/** The parts of `/v2/tiktok_shop/creator` to read, each by its own option. */
+export interface TikTokShopCreatorParts {
+	/** Creator details: Name, avatar, followers, likes and video count, with the shops and products their videos sell. $0.0001. Default. `true` reads it. */
+	creator?: boolean;
+	/** Selling videos: The creator's videos that sell a TikTok Shop product, most played first, each with plays, likes, comments and TikTok's paid or affiliate label. $0.001 per 1,000 videos, billed as 100 at least. With no count it reads 20 videos, and `next_cursor` reads on. Default. `true` reads its default count, and a number reads that many. */
+	videos?: boolean | number;
+	/** Email: The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. With no email and a `run.partial_reason`, the search is not finished, because some pages were not read yet. Call again in about 30 seconds or use `email:thorough`. $0.0200. `true` reads it, and `'fast'` or `'thorough'` sets how. */
+	email?: boolean | 'fast' | 'thorough';
+}
+
+export type TikTokShopCreatorListPart = 'videos';
+
+/** The options of `/v2/tiktok_shop/creator`: its parts, and how to read them. */
+export interface TikTokShopCreatorOptions extends TikTokShopCreatorParts {
+	/** The creator's TikTok username or profile link. Type `elfyeah`, `@elfyeah` or paste `https://www.tiktok.com/@elfyeah`. */
+	handle?: string;
+	/** A link instead of `handle`, read the same way. */
+	url?: string;
+	/** The creator's numeric TikTok user id. */
+	uid?: string;
+	/** The cache setting of one part, such as `{ email: 'live' }`. */
+	cached?: { readonly [K in 'email']?: Cached };
+	/** A comma list of files to save for the included parts: `thumbnail`, `image`, `video`. Each item links its saved files under `files`. Each saved file’s link stops working at the Unix time in its `e` parameter, so download the files you keep. Leave this parameter out to use the platform links instead. */
+	files?: 'thumbnail' | 'image' | 'video' | ReadonlyArray<'thumbnail' | 'image' | 'video'>;
+	/** The `next_cursor` of an earlier answer, with `include` naming that one list. */
+	cursor?: string;
+	/** The API's comma list of parts, such as `'account,posts:20'`, in place of the part options. Not together with them. */
+	include?: string;
+}
+
+/** The `data` of a `/v2/tiktok_shop/creator` answer: each part you asked for under its key, null when it failed. */
+export interface TikTokShopCreatorData {
+	/** Creator details: Name, avatar, followers, likes and video count, with the shops and products their videos sell. $0.0001. Default. */
+	creator?: TikTokShopCreator | null;
+	/** Selling videos: The creator's videos that sell a TikTok Shop product, most played first, each with plays, likes, comments and TikTok's paid or affiliate label. $0.001 per 1,000 videos, billed as 100 at least. With no count it reads 20 videos, and `next_cursor` reads on. Default. */
+	videos?: Page<TikTokShopVideo> | null;
+	/** Email: The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. With no email and a `run.partial_reason`, the search is not finished, because some pages were not read yet. Call again in about 30 seconds or use `email:thorough`. $0.0200. */
+	email?: ContactFindResult | null;
+}
+
+export type TikTokShopCreatorAnswer<O = {}> = SubjectAnswer<
+	TikTokShopCreatorResponse,
+	Answered<TikTokShopCreatorData, O, never>
+>;
+
+export type TikTokShopCreatorItemsOptions = Omit<TikTokShopCreatorOptions, 'creator' | 'email' | 'cursor'>;
 
 export type LinkedInPersonResponse = {
+	/** Each part you asked for, under its name. */
 	data: {
-		/** Profile */
+		/** Name, headline, location, about, followers, connections and current company, then every section the public page shows, such as experience, education, languages, certifications and honors, and up to 20 similar profiles. LinkedIn hides experience and education on most profiles. `hidden_sections` then names them, and `school` still gives the one school most of them show. */
 		profile?: LinkedInMember | null;
 	};
 	meta: V2Meta;
@@ -3638,9 +15874,11 @@ export type LinkedInPersonResponse = {
 
 /** The parts of `/v2/linkedin/person` to read, each by its own option. */
 export interface LinkedInPersonParts {
-	/** Profile: Name, headline, location, about, followers, connections and current company. $0.0005. Default. `true` reads it. */
+	/** Profile: Name, headline, location, about, followers, connections and current company, then every section the public page shows, such as experience, education, languages, certifications and honors, and up to 20 similar profiles. LinkedIn hides experience and education on most profiles. `hidden_sections` then names them, and `school` still gives the one school most of them show. $0.00036. Takes `profile:raw`. Default. `true` reads it. */
 	profile?: boolean;
 }
+
+export type LinkedInPersonRawPart = 'profile';
 
 /** The options of `/v2/linkedin/person`: its parts, and how to read them. */
 export interface LinkedInPersonOptions extends LinkedInPersonParts {
@@ -3648,6 +15886,8 @@ export interface LinkedInPersonOptions extends LinkedInPersonParts {
 	handle?: string;
 	/** A link instead of `handle`, read the same way. */
 	url?: string;
+	/** `true`, or a list of parts, to read those parts as the platform sent them. Each one answers a plain JSON object. */
+	raw?: true | readonly LinkedInPersonRawPart[];
 	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
 	cached?: Cached | { readonly [K in 'profile']?: Cached };
 	/** The API's comma list of parts, such as `'account,posts:20'`, in place of the part options. Not together with them. */
@@ -3656,53 +15896,57 @@ export interface LinkedInPersonOptions extends LinkedInPersonParts {
 
 /** The `data` of a `/v2/linkedin/person` answer: each part you asked for under its key, null when it failed. */
 export interface LinkedInPersonData {
-	/** Profile: Name, headline, location, about, followers, connections and current company. $0.0005. Default. */
+	/** Profile: Name, headline, location, about, followers, connections and current company, then every section the public page shows, such as experience, education, languages, certifications and honors, and up to 20 similar profiles. LinkedIn hides experience and education on most profiles. `hidden_sections` then names them, and `school` still gives the one school most of them show. $0.00036. Takes `profile:raw`. Default. */
 	profile?: LinkedInMember | null;
 }
 
 export type LinkedInPersonAnswer<O = {}> = SubjectAnswer<
 	LinkedInPersonResponse,
-	Answered<LinkedInPersonData, O, never>
+	Answered<LinkedInPersonData, O, LinkedInPersonRawPart>
 >;
 
 export type LinkedInCompanyResponse = {
+	/** Each part you asked for, under its name. */
 	data: {
-		/** Company details */
+		/** Name, tagline, about, industry, headquarters, offices, website, followers, size, type, specialties, products, cover picture and similar companies. */
 		account?: LinkedInCompany | null;
-		/** Posts and stats */
+		/** Every post the public page shows, newest first, with posting cadence, engagement and format figures. */
 		posts?: LinkedInCompanyFeed | null;
-		/** Open jobs */
+		/** The jobs the company has open, in LinkedIn's relevance order. */
 		jobs?: {
 			/** The jobs, newest first, each once. */
 			items: Array<LinkedInListedJobPosting>;
 			/** Send it as `cursor`, with `include` naming this list, to read on. */
 			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
 			has_more: boolean;
 			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
 			resumes_at?: string | null;
 			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
 			total?: number | null;
 		} | null;
-		/** Open job count */
+		/** How many jobs the company has open worldwide; `rounded_counts` names `count` when LinkedIn shows only a floor, such as 1,000+. */
 		job_count?: LinkedInOpenJobs | null;
-		/** Ads */
+		/** The company's ads in the LinkedIn Ad Library. This is usually the slowest part of the call. When you need the rest sooner, ask for ads in a call of its own. */
 		ads?: {
 			/** The ads, newest first, each once. */
 			items: Array<LinkedInAdLibraryAd>;
 			/** Send it as `cursor`, with `include` naming this list, to read on. */
 			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
 			has_more: boolean;
 			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
 			resumes_at?: string | null;
 			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
 			total?: number | null;
 		} | null;
-		/** People */
+		/** People who work at the company, with no LinkedIn login. The first page is the people the company page names, and later pages come from web search, so `match` says how sure each row is and `total` is LinkedIn's stated count, not the rows returned. */
 		people?: {
 			/** The people, each once. */
 			items: Array<LinkedInCompanyPerson>;
 			/** Send it as `cursor`, with `include` naming this list, to read on. */
 			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
 			has_more: boolean;
 			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
 			resumes_at?: string | null;
@@ -3716,6 +15960,7 @@ export type LinkedInCompanyResponse = {
 	/** Present when a list’s count is past what one call answers. The list in `data` holds the items this call answered, and each job here reads the rest of its `part`. */
 	jobs?: Array<
 		V2Job & {
+			/** The list the job reads the rest of, as `include` names it. */
 			part: string;
 		}
 	>;
@@ -3723,19 +15968,21 @@ export type LinkedInCompanyResponse = {
 
 /** The parts of `/v2/linkedin/company` to read, each by its own option. */
 export interface LinkedInCompanyParts {
-	/** Company details: Name, about, industry, headquarters, website, followers, size, type and specialties. $0.0003. Default. `true` reads it. */
+	/** Company details: Name, tagline, about, industry, headquarters, offices, website, followers, size, type, specialties, products, cover picture and similar companies. $0.00019. Takes `account:raw`. Default. `true` reads it. */
 	account?: boolean;
-	/** Posts and stats: Every post the public page shows, newest first, with posting cadence, engagement and format figures. $0.0003. Default. `true` reads it. */
+	/** Posts and stats: Every post the public page shows, newest first, with posting cadence, engagement and format figures. $0.00029. Takes `posts:raw`. Default. `true` reads it. */
 	posts?: boolean;
-	/** Open jobs: The jobs the company has open, newest search first. $0.016359 per 1,000 distinct jobs. With no count it reads 20 jobs (about 15 s); a call answers up to 390 (about 287 s) and runs a larger count as a job. `true` reads its default count, and a number reads that many. */
+	/** Open jobs: The jobs the company has open, in LinkedIn's relevance order. $0.017 per 1,000 distinct jobs, at least 5 a call. With no count it reads 20 jobs (about 15 s); a call answers up to 390 (about 287 s) and runs a larger count as a job. Takes `jobs_since` and `jobs_until`. Takes `jobs:raw`. `true` reads its default count, and a number reads that many. */
 	jobs?: boolean | number;
-	/** Open job count: How many jobs the company has open worldwide; `count_at_least` is true when LinkedIn shows only a floor, such as 1,000+. $0.0003. `true` reads it. */
+	/** Open job count: How many jobs the company has open worldwide; `rounded_counts` names `count` when LinkedIn shows only a floor, such as 1,000+. $0.00036. Takes `job_count:raw`. `true` reads it. */
 	job_count?: boolean;
-	/** Ads: The company's ads in the LinkedIn Ad Library. $0.103573 per 1,000 distinct ads. With no count it reads 20 ads (about 30 s); a call answers up to 216 (about 263 s) and runs a larger count as a job. `true` reads its default count, and a number reads that many. */
+	/** Ads: The company's ads in the LinkedIn Ad Library. This is usually the slowest part of the call. When you need the rest sooner, ask for ads in a call of its own. $0.013 per 1,000 distinct ads, at least 5 a call. With no count it reads 20 ads (about 30 s); a call answers up to 216 (about 263 s) and runs a larger count as a job. Takes `ads_since` and `ads_until`. Takes `ads:raw`. `true` reads its default count, and a number reads that many. */
 	ads?: boolean | number;
-	/** People: People who work at the company, with no LinkedIn login. The first page is the people the company page names, and later pages come from web search, so `match` says how sure each row is and `total` is LinkedIn's stated count, not the rows returned. $0.448748 per 1,000 distinct people. With no count it reads 30 people (about 88 s); a call answers up to 90 (about 263 s) and runs a larger count as a job. `true` reads its default count, and a number reads that many. */
+	/** People: People who work at the company, with no LinkedIn login. The first page is the people the company page names, and later pages come from web search, so `match` says how sure each row is and `total` is LinkedIn's stated count, not the rows returned. $0.18 per 1,000 distinct people, at least 5 a call. With no count it reads 30 people (about 88 s); a call answers up to 90 (about 263 s) and runs a larger count as a job. `true` reads its default count, and a number reads that many. */
 	people?: boolean | number;
 }
+
+export type LinkedInCompanyRawPart = 'account' | 'posts' | 'jobs' | 'job_count' | 'ads';
 
 export type LinkedInCompanyListPart = 'jobs' | 'ads' | 'people';
 
@@ -3745,11 +15992,312 @@ export interface LinkedInCompanyOptions extends LinkedInCompanyParts {
 	handle?: string;
 	/** A link instead of `handle`, read the same way. */
 	url?: string;
+	/** `true`, or a list of parts, to read those parts as the platform sent them. Each one answers a plain JSON object. */
+	raw?: true | readonly LinkedInCompanyRawPart[];
 	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
 	cached?: Cached | { readonly [K in 'account' | 'posts' | 'jobs' | 'job_count' | 'ads' | 'people']?: Cached };
 	/** The `next_cursor` of an earlier answer, with `include` naming that one list. */
 	cursor?: string;
-	/** An HTTPS URL that gets one POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. */
+	/** Keep `jobs` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
+	jobs_since?: DateInput;
+	/** Keep `jobs` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
+	jobs_until?: DateInput;
+	/** For `jobs`. Keep only jobs posted in the last `day`, `week` or `month`. Leave it empty for jobs of any age. */
+	jobs_date_posted?: 'day' | 'week' | 'month';
+	/** For `jobs`. Keep only jobs at these seniority levels, comma-separated, such as `entry,associate`. `mid_senior` is the level LinkedIn calls Mid-Senior. The call opens each listed job to read its level, up to 100 jobs or 13 seconds a call, so an answer can hold few jobs or none and a cursor to read on. A job whose posting names no level is left out. */
+	jobs_experience_level?: 'internship' | 'entry' | 'associate' | 'mid_senior' | 'director' | 'executive';
+	/** For `jobs`. Keep only jobs with these contract types, comma-separated, such as `full_time,contract`. The call opens each listed job to read its type, up to 100 jobs or 13 seconds a call, so an answer can hold few jobs or none and a cursor to read on. */
+	jobs_job_type?: 'full_time' | 'part_time' | 'contract' | 'temporary' | 'volunteer' | 'internship' | 'other';
+	/** For `jobs`. `true` keeps only jobs you apply to inside LinkedIn with its Easy Apply button, not on the employer's own site. The default `false` keeps every job. */
+	jobs_easy_apply?: boolean;
+	/** For `jobs`. `relevance`, the default, answers the jobs in LinkedIn's order, its best matches first. `recent` puts the jobs this call read in order of their day, newest first. LinkedIn's public search lists no jobs by date, so send `since` to read only new ones. */
+	jobs_sort_by?: 'relevance' | 'recent';
+	/** Keep `ads` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
+	ads_since?: DateInput;
+	/** Keep `ads` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
+	ads_until?: DateInput;
+	/** For `ads`. Keep only ads that match these words. */
+	ads_keyword?: string;
+	/** For `ads`. Keep only ads paid for by a name that holds this text, as Paid for by shows it. */
+	ads_payer?: string;
+	/** For `ads`. Keep only ads shown in these countries, as two-letter country codes, comma-separated, such as `US,GB`. Leave it empty for ads in any country. */
+	ads_countries?:
+		| 'AD'
+		| 'AE'
+		| 'AF'
+		| 'AG'
+		| 'AI'
+		| 'AL'
+		| 'AM'
+		| 'AO'
+		| 'AQ'
+		| 'AR'
+		| 'AS'
+		| 'AT'
+		| 'AU'
+		| 'AW'
+		| 'AX'
+		| 'AZ'
+		| 'BA'
+		| 'BB'
+		| 'BD'
+		| 'BE'
+		| 'BF'
+		| 'BG'
+		| 'BH'
+		| 'BI'
+		| 'BJ'
+		| 'BL'
+		| 'BM'
+		| 'BN'
+		| 'BO'
+		| 'BQ'
+		| 'BR'
+		| 'BS'
+		| 'BT'
+		| 'BV'
+		| 'BW'
+		| 'BY'
+		| 'BZ'
+		| 'CA'
+		| 'CC'
+		| 'CD'
+		| 'CF'
+		| 'CG'
+		| 'CH'
+		| 'CI'
+		| 'CK'
+		| 'CL'
+		| 'CM'
+		| 'CN'
+		| 'CO'
+		| 'CR'
+		| 'CU'
+		| 'CV'
+		| 'CW'
+		| 'CX'
+		| 'CY'
+		| 'CZ'
+		| 'DE'
+		| 'DJ'
+		| 'DK'
+		| 'DM'
+		| 'DO'
+		| 'DZ'
+		| 'EC'
+		| 'EE'
+		| 'EG'
+		| 'EH'
+		| 'ER'
+		| 'ES'
+		| 'ET'
+		| 'FI'
+		| 'FJ'
+		| 'FK'
+		| 'FM'
+		| 'FO'
+		| 'FR'
+		| 'GA'
+		| 'GB'
+		| 'GD'
+		| 'GE'
+		| 'GF'
+		| 'GG'
+		| 'GH'
+		| 'GI'
+		| 'GL'
+		| 'GM'
+		| 'GN'
+		| 'GP'
+		| 'GQ'
+		| 'GR'
+		| 'GS'
+		| 'GT'
+		| 'GU'
+		| 'GW'
+		| 'GY'
+		| 'HK'
+		| 'HM'
+		| 'HN'
+		| 'HR'
+		| 'HT'
+		| 'HU'
+		| 'ID'
+		| 'IE'
+		| 'IL'
+		| 'IM'
+		| 'IN'
+		| 'IO'
+		| 'IQ'
+		| 'IR'
+		| 'IS'
+		| 'IT'
+		| 'JE'
+		| 'JM'
+		| 'JO'
+		| 'JP'
+		| 'KE'
+		| 'KG'
+		| 'KH'
+		| 'KI'
+		| 'KM'
+		| 'KN'
+		| 'KP'
+		| 'KR'
+		| 'KW'
+		| 'KY'
+		| 'KZ'
+		| 'LA'
+		| 'LB'
+		| 'LC'
+		| 'LI'
+		| 'LK'
+		| 'LR'
+		| 'LS'
+		| 'LT'
+		| 'LU'
+		| 'LV'
+		| 'LY'
+		| 'MA'
+		| 'MC'
+		| 'MD'
+		| 'ME'
+		| 'MF'
+		| 'MG'
+		| 'MH'
+		| 'MK'
+		| 'ML'
+		| 'MM'
+		| 'MN'
+		| 'MO'
+		| 'MP'
+		| 'MQ'
+		| 'MR'
+		| 'MS'
+		| 'MT'
+		| 'MU'
+		| 'MV'
+		| 'MW'
+		| 'MX'
+		| 'MY'
+		| 'MZ'
+		| 'NA'
+		| 'NC'
+		| 'NE'
+		| 'NF'
+		| 'NG'
+		| 'NI'
+		| 'NL'
+		| 'NO'
+		| 'NP'
+		| 'NR'
+		| 'NU'
+		| 'NZ'
+		| 'OM'
+		| 'PA'
+		| 'PE'
+		| 'PF'
+		| 'PG'
+		| 'PH'
+		| 'PK'
+		| 'PL'
+		| 'PM'
+		| 'PN'
+		| 'PR'
+		| 'PS'
+		| 'PT'
+		| 'PW'
+		| 'PY'
+		| 'QA'
+		| 'RE'
+		| 'RO'
+		| 'RS'
+		| 'RU'
+		| 'RW'
+		| 'SA'
+		| 'SB'
+		| 'SC'
+		| 'SD'
+		| 'SE'
+		| 'SG'
+		| 'SH'
+		| 'SI'
+		| 'SJ'
+		| 'SK'
+		| 'SL'
+		| 'SM'
+		| 'SN'
+		| 'SO'
+		| 'SR'
+		| 'SS'
+		| 'ST'
+		| 'SV'
+		| 'SX'
+		| 'SY'
+		| 'SZ'
+		| 'TC'
+		| 'TD'
+		| 'TF'
+		| 'TG'
+		| 'TH'
+		| 'TJ'
+		| 'TK'
+		| 'TL'
+		| 'TM'
+		| 'TN'
+		| 'TO'
+		| 'TR'
+		| 'TT'
+		| 'TV'
+		| 'TW'
+		| 'TZ'
+		| 'UA'
+		| 'UG'
+		| 'UM'
+		| 'US'
+		| 'UY'
+		| 'UZ'
+		| 'VA'
+		| 'VC'
+		| 'VE'
+		| 'VG'
+		| 'VI'
+		| 'VN'
+		| 'VU'
+		| 'WF'
+		| 'WS'
+		| 'YE'
+		| 'YT'
+		| 'ZA'
+		| 'ZM'
+		| 'ZW';
+	/** For `ads`. Keep only ads shown at least this many times. LinkedIn shows this only for ads in the EU and Brazil, so the list holds only those. */
+	ads_impressions_min?: number;
+	/** For `ads`. Keep only ads shown at most this many times. LinkedIn shows this only for ads in the EU and Brazil, so the list holds only those. */
+	ads_impressions_max?: number;
+	/** For `ads`. Keep only ads that target people by these kinds of facts, comma-separated, such as `job,company`. LinkedIn shows this only for ads in the EU and Brazil, so the list holds only those. */
+	ads_targeting_includes?:
+		| 'language'
+		| 'location'
+		| 'audience'
+		| 'demographic'
+		| 'company'
+		| 'education'
+		| 'job'
+		| 'member_interests_and_traits';
+	/** For `ads`. Keep only ads that exclude people by these kinds of facts, comma-separated, such as `company`. An ad that does not use a kind at all is left out too, and one that both targets and excludes by it stays. LinkedIn shows this only for ads in the EU and Brazil, so the list holds only those. */
+	ads_targeting_excludes?:
+		| 'language'
+		| 'location'
+		| 'audience'
+		| 'demographic'
+		| 'company'
+		| 'education'
+		| 'job'
+		| 'member_interests_and_traits';
+	/** For `ads`. The order of the ads: newest first, or oldest first. newest when not sent. */
+	ads_sort?: 'newest' | 'oldest';
+	/** An HTTPS URL that gets a POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. This call takes no `Idempotency-Key`, so sending it again is a new call: it is charged again and starts its own jobs. */
 	callback_url?: string;
 	/** The `Authorization` header of the POST to `callback_url`, such as `Bearer <your secret>`. The client sends it in the `Callback-Authorization` header, never in the URL. */
 	callback_authorization?: string;
@@ -3759,23 +16307,23 @@ export interface LinkedInCompanyOptions extends LinkedInCompanyParts {
 
 /** The `data` of a `/v2/linkedin/company` answer: each part you asked for under its key, null when it failed. */
 export interface LinkedInCompanyData {
-	/** Company details: Name, about, industry, headquarters, website, followers, size, type and specialties. $0.0003. Default. */
+	/** Company details: Name, tagline, about, industry, headquarters, offices, website, followers, size, type, specialties, products, cover picture and similar companies. $0.00019. Takes `account:raw`. Default. */
 	account?: LinkedInCompany | null;
-	/** Posts and stats: Every post the public page shows, newest first, with posting cadence, engagement and format figures. $0.0003. Default. */
+	/** Posts and stats: Every post the public page shows, newest first, with posting cadence, engagement and format figures. $0.00029. Takes `posts:raw`. Default. */
 	posts?: LinkedInCompanyFeed | null;
-	/** Open jobs: The jobs the company has open, newest search first. $0.016359 per 1,000 distinct jobs. With no count it reads 20 jobs (about 15 s); a call answers up to 390 (about 287 s) and runs a larger count as a job. */
+	/** Open jobs: The jobs the company has open, in LinkedIn's relevance order. $0.017 per 1,000 distinct jobs, at least 5 a call. With no count it reads 20 jobs (about 15 s); a call answers up to 390 (about 287 s) and runs a larger count as a job. Takes `jobs_since` and `jobs_until`. Takes `jobs:raw`. */
 	jobs?: Page<LinkedInListedJobPosting> | null;
-	/** Open job count: How many jobs the company has open worldwide; `count_at_least` is true when LinkedIn shows only a floor, such as 1,000+. $0.0003. */
+	/** Open job count: How many jobs the company has open worldwide; `rounded_counts` names `count` when LinkedIn shows only a floor, such as 1,000+. $0.00036. Takes `job_count:raw`. */
 	job_count?: LinkedInOpenJobs | null;
-	/** Ads: The company's ads in the LinkedIn Ad Library. $0.103573 per 1,000 distinct ads. With no count it reads 20 ads (about 30 s); a call answers up to 216 (about 263 s) and runs a larger count as a job. */
+	/** Ads: The company's ads in the LinkedIn Ad Library. This is usually the slowest part of the call. When you need the rest sooner, ask for ads in a call of its own. $0.013 per 1,000 distinct ads, at least 5 a call. With no count it reads 20 ads (about 30 s); a call answers up to 216 (about 263 s) and runs a larger count as a job. Takes `ads_since` and `ads_until`. Takes `ads:raw`. */
 	ads?: Page<LinkedInAdLibraryAd> | null;
-	/** People: People who work at the company, with no LinkedIn login. The first page is the people the company page names, and later pages come from web search, so `match` says how sure each row is and `total` is LinkedIn's stated count, not the rows returned. $0.448748 per 1,000 distinct people. With no count it reads 30 people (about 88 s); a call answers up to 90 (about 263 s) and runs a larger count as a job. */
+	/** People: People who work at the company, with no LinkedIn login. The first page is the people the company page names, and later pages come from web search, so `match` says how sure each row is and `total` is LinkedIn's stated count, not the rows returned. $0.18 per 1,000 distinct people, at least 5 a call. With no count it reads 30 people (about 88 s); a call answers up to 90 (about 263 s) and runs a larger count as a job. */
 	people?: Page<LinkedInCompanyPerson> | null;
 }
 
 export type LinkedInCompanyAnswer<O = {}> = SubjectAnswer<
 	LinkedInCompanyResponse,
-	Answered<LinkedInCompanyData, O, never>
+	Answered<LinkedInCompanyData, O, LinkedInCompanyRawPart>
 >;
 
 export type LinkedInCompanyItemsOptions = Omit<
@@ -3784,10 +16332,11 @@ export type LinkedInCompanyItemsOptions = Omit<
 >;
 
 export type LinkedInPostResponse = {
+	/** Each part you asked for, under its name. */
 	data: {
-		/** Post details */
+		/** Text, date, author, reactions, comment count, pictures with their alt text, video and up to 10 of the first comments. */
 		post?: LinkedInPost | null;
-		/** Author profile */
+		/** The company or member profile that published the post. */
 		author?: LinkedInCompany | null;
 	};
 	meta: V2Meta;
@@ -3797,11 +16346,13 @@ export type LinkedInPostResponse = {
 
 /** The parts of `/v2/linkedin/post` to read, each by its own option. */
 export interface LinkedInPostParts {
-	/** Post details: Text, date, author, reactions, comment count and the first comments. $0.0006. Default. `true` reads it. */
+	/** Post details: Text, date, author, reactions, comment count, pictures with their alt text, video and up to 10 of the first comments. $0.00034. Takes `post:raw`. Default. `true` reads it. */
 	post?: boolean;
-	/** Author profile: The company or member profile that published the post. $0.0003. `true` reads it. */
+	/** Author profile: The company or member profile that published the post. $0.00019. Takes `author:raw`. `true` reads it. */
 	author?: boolean;
 }
+
+export type LinkedInPostRawPart = 'post' | 'author';
 
 /** The options of `/v2/linkedin/post`: its parts, and how to read them. */
 export interface LinkedInPostOptions extends LinkedInPostParts {
@@ -3809,6 +16360,8 @@ export interface LinkedInPostOptions extends LinkedInPostParts {
 	url?: string;
 	/** The post's activity ID. */
 	id?: string;
+	/** `true`, or a list of parts, to read those parts as the platform sent them. Each one answers a plain JSON object. */
+	raw?: true | readonly LinkedInPostRawPart[];
 	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
 	cached?: Cached | { readonly [K in 'post' | 'author']?: Cached };
 	/** The API's comma list of parts, such as `'account,posts:20'`, in place of the part options. Not together with them. */
@@ -3817,17 +16370,21 @@ export interface LinkedInPostOptions extends LinkedInPostParts {
 
 /** The `data` of a `/v2/linkedin/post` answer: each part you asked for under its key, null when it failed. */
 export interface LinkedInPostData {
-	/** Post details: Text, date, author, reactions, comment count and the first comments. $0.0006. Default. */
+	/** Post details: Text, date, author, reactions, comment count, pictures with their alt text, video and up to 10 of the first comments. $0.00034. Takes `post:raw`. Default. */
 	post?: LinkedInPost | null;
-	/** Author profile: The company or member profile that published the post. $0.0003. */
+	/** Author profile: The company or member profile that published the post. $0.00019. Takes `author:raw`. */
 	author?: LinkedInCompany | null;
 }
 
-export type LinkedInPostAnswer<O = {}> = SubjectAnswer<LinkedInPostResponse, Answered<LinkedInPostData, O, never>>;
+export type LinkedInPostAnswer<O = {}> = SubjectAnswer<
+	LinkedInPostResponse,
+	Answered<LinkedInPostData, O, LinkedInPostRawPart>
+>;
 
 export type LinkedInJobResponse = {
+	/** Each part you asked for, under its name. */
 	data: {
-		/** Job details */
+		/** Title, description, criteria, applicants and company. A closed job answers with `closed` true. */
 		job?: LinkedInJobPosting | null;
 	};
 	meta: V2Meta;
@@ -3837,16 +16394,20 @@ export type LinkedInJobResponse = {
 
 /** The parts of `/v2/linkedin/job` to read, each by its own option. */
 export interface LinkedInJobParts {
-	/** Job details: Title, description, criteria, applicants and company. A closed job answers with `closed` true. $0.0003. Default. `true` reads it. */
+	/** Job details: Title, description, criteria, applicants and company. A closed job answers with `closed` true. $0.0003. Takes `job:raw`. Default. `true` reads it. */
 	job?: boolean;
 }
 
+export type LinkedInJobRawPart = 'job';
+
 /** The options of `/v2/linkedin/job`: its parts, and how to read them. */
 export interface LinkedInJobOptions extends LinkedInJobParts {
-	/** The job's link, such as https://www.linkedin.com/jobs/view/4426792692/, or the number at its end, `4426792692`. */
+	/** The job's link, such as https://www.linkedin.com/jobs/view/4502605825/, or the number at its end, `4502605825`. */
 	id?: string;
 	/** A link instead of `id`, read the same way. */
 	url?: string;
+	/** `true`, or a list of parts, to read those parts as the platform sent them. Each one answers a plain JSON object. */
+	raw?: true | readonly LinkedInJobRawPart[];
 	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
 	cached?: Cached | { readonly [K in 'job']?: Cached };
 	/** The API's comma list of parts, such as `'account,posts:20'`, in place of the part options. Not together with them. */
@@ -3855,63 +16416,724 @@ export interface LinkedInJobOptions extends LinkedInJobParts {
 
 /** The `data` of a `/v2/linkedin/job` answer: each part you asked for under its key, null when it failed. */
 export interface LinkedInJobData {
-	/** Job details: Title, description, criteria, applicants and company. A closed job answers with `closed` true. $0.0003. Default. */
+	/** Job details: Title, description, criteria, applicants and company. A closed job answers with `closed` true. $0.0003. Takes `job:raw`. Default. */
 	job?: LinkedInJobPosting | null;
 }
 
-export type LinkedInJobAnswer<O = {}> = SubjectAnswer<LinkedInJobResponse, Answered<LinkedInJobData, O, never>>;
+export type LinkedInJobAnswer<O = {}> = SubjectAnswer<
+	LinkedInJobResponse,
+	Answered<LinkedInJobData, O, LinkedInJobRawPart>
+>;
 
-export type XiaohongshuCreatorResponse = {
+export type FacebookPageResponse = {
+	/** Each part you asked for, under its name. */
 	data: {
-		/** Profile */
-		account?: XiaohongshuCreator | null;
+		/** Name, category, followers, following, description, websites, address, linked accounts, verified flag and profile picture. */
+		page?: FacebookPage | null;
+		/** The Page's posts, newest first: text, photos, videos, links and shared posts, with reactions by kind, comments, shares and views. `views` counts every play and is the number the Reels tab shows. */
+		posts?: {
+			/** The posts, newest first, each once. */
+			items: Array<FacebookPost>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The Page's reels, each with its text, views, reactions, comments, shares, length and post time. `views` counts every play and is the number the Reels tab shows. The Reels tab rounds it down, and Posts gives the full number. */
+		reels?: {
+			/** The reels, newest first, each once. */
+			items: Array<FacebookReel>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The photos the Page shows, each with its picture, size and alt text. Facebook gives a photo in this list no post time. */
+		photos?: {
+			/** The photos, each once. */
+			items: Array<FacebookPhoto>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The events the Page hosts, each with its name, time, place and host. */
+		events?: {
+			/** The events, newest first, each once. */
+			items: Array<FacebookEventDetails>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The Page's videos, each with its title, text, views, reactions by kind, length and post time. */
+		videos?: {
+			/** The videos, newest first, each once. */
+			items: Array<FacebookVideo>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The Page's photo albums, each with its title, cover and number of photos and videos. */
+		albums?: {
+			/** The albums, each once. */
+			items: Array<FacebookAlbum>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** Photos and videos others tagged the Page in, each with its picture, author and post time. */
+		tagged_photos?: {
+			/** The photos, each once. */
+			items: Array<FacebookSetPhoto>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The Page's About lines: rating, price range, services, owner, creation date and contact links. A person's profile gives work, school and home town. */
+		about?: FacebookPageAbout | null;
+		/** The followers the Page shows, each with its name, link, picture and the line under the name. */
+		followers?: {
+			/** The people, each once. */
+			items: Array<FacebookPerson>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The accounts the Page follows and shows, each with its name, link, picture and the line under the name. */
+		following?: {
+			/** The people, each once. */
+			items: Array<FacebookPerson>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. With no email and a `run.partial_reason`, the search is not finished, because some pages were not read yet. Call again in about 30 seconds or use `email:thorough`. */
+		email?: ContactFindResult | null;
 	};
 	meta: V2Meta;
 	/** Present when a part failed. A failed part is not billed. A part that answered stored data in place of a failed live read is billed as a saved read and is not listed here: its `live_error` in `meta.parts` names the failure. */
 	errors?: Array<V2PartError>;
+	/** Present when a list’s count is past what one call answers. The list in `data` holds the items this call answered, and each job here reads the rest of its `part`. */
+	jobs?: Array<
+		V2Job & {
+			/** The list the job reads the rest of, as `include` names it. */
+			part: string;
+		}
+	>;
 };
 
-/** The parts of `/v2/xiaohongshu/creator` to read, each by its own option. */
-export interface XiaohongshuCreatorParts {
-	/** Profile: Name, bio, avatar, follower and following counts, likes and saves, IP location, profession tags and the covers of the latest notes. $0.0007. Default. `true` reads it. */
-	account?: boolean;
+/** The parts of `/v2/facebook/page` to read, each by its own option. */
+export interface FacebookPageParts {
+	/** Page details: Name, category, followers, following, description, websites, address, linked accounts, verified flag and profile picture. $0.0010. Takes `page:raw`. Default. `true` reads it. */
+	page?: boolean;
+	/** Posts: The Page's posts, newest first: text, photos, videos, links and shared posts, with reactions by kind, comments, shares and views. `views` counts every play and is the number the Reels tab shows. $0.59 per 1,000 distinct posts. With no count it reads 3 posts (about 4 s); a call answers up to 237 (about 289 s) and runs a larger count as a job. Takes `posts_since` and `posts_until`. Takes `posts:raw`. Default. `true` reads its default count, and a number reads that many. */
+	posts?: boolean | number;
+	/** Reels: The Page's reels, each with its text, views, reactions, comments, shares, length and post time. `views` counts every play and is the number the Reels tab shows. The Reels tab rounds it down, and Posts gives the full number. $0.18 per 1,000 distinct reels, at least 5 a call. With no count it reads 10 reels (about 15 s); a call answers up to 200 (about 287 s) and runs a larger count as a job. Takes `reels_since` and `reels_until`. Takes `reels:raw`. `true` reads its default count, and a number reads that many. */
+	reels?: boolean | number;
+	/** Photos: The photos the Page shows, each with its picture, size and alt text. Facebook gives a photo in this list no post time. $0.089 per 1,000 distinct photos. With no count it reads 8 photos (about 12 s); a call answers up to 192 (about 281 s) and runs a larger count as a job. Takes `photos:raw`. `true` reads its default count, and a number reads that many. */
+	photos?: boolean | number;
+	/** Events: The events the Page hosts, each with its name, time, place and host. $0.11 per 1,000 distinct events. With no count it reads 8 events (about 6 s); a call answers up to 384 (about 288 s) and runs a larger count as a job. Takes `events_since` and `events_until`. Takes `events:raw`. `true` reads its default count, and a number reads that many. */
+	events?: boolean | number;
+	/** Videos: The Page's videos, each with its title, text, views, reactions by kind, length and post time. $0.064 per 1,000 distinct videos. With no count it reads 12 videos (about 7 s); a call answers up to 516 (about 289 s) and runs a larger count as a job. Takes `videos_since` and `videos_until`. Takes `videos:raw`. `true` reads its default count, and a number reads that many. */
+	videos?: boolean | number;
+	/** Albums: The Page's photo albums, each with its title, cover and number of photos and videos. $0.045 per 1,000 distinct albums. With no count it reads 8 albums (about 7 s); a call answers up to 344 (about 286 s) and runs a larger count as a job. Takes `albums:raw`. `true` reads its default count, and a number reads that many. */
+	albums?: boolean | number;
+	/** Tagged photos: Photos and videos others tagged the Page in, each with its picture, author and post time. $0.035 per 1,000 distinct photos, at least 5 a call. With no count it reads 20 photos (about 4 s); a call answers up to 1,302 (about 290 s) and runs a larger count as a job. Takes `tagged_photos:raw`. `true` reads its default count, and a number reads that many. */
+	tagged_photos?: boolean | number;
+	/** About details: The Page's About lines: rating, price range, services, owner, creation date and contact links. A person's profile gives work, school and home town. $0.0024. Takes `about:raw`. `true` reads it. */
+	about?: boolean;
+	/** Followers: The followers the Page shows, each with its name, link, picture and the line under the name. $0.092 per 1,000 distinct followers. With no count it reads 20 followers (about 9 s); a call answers up to 864 (about 289 s) and runs a larger count as a job. Takes `followers:raw`. `true` reads its default count, and a number reads that many. */
+	followers?: boolean | number;
+	/** Following: The accounts the Page follows and shows, each with its name, link, picture and the line under the name. $0.081 per 1,000 distinct accounts. With no count it reads 20 accounts (about 6 s); a call answers up to 1,368 (about 289 s) and runs a larger count as a job. Takes `following:raw`. `true` reads its default count, and a number reads that many. */
+	following?: boolean | number;
+	/** Email: The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. With no email and a `run.partial_reason`, the search is not finished, because some pages were not read yet. Call again in about 30 seconds or use `email:thorough`. $0.0200. `true` reads it, and `'fast'` or `'thorough'` sets how. */
+	email?: boolean | 'fast' | 'thorough';
 }
 
-/** The options of `/v2/xiaohongshu/creator`: its parts, and how to read them. */
-export interface XiaohongshuCreatorOptions extends XiaohongshuCreatorParts {
-	/** The creator's 24-hex user id or `https://www.xiaohongshu.com/user/profile/<id>` link, on rednote.com too. */
-	user_id?: string;
-	/** A link instead of `user_id`, read the same way. */
-	url?: string;
-	/** The red id a creator page shows (小红书号), with or without @. It resolves from creators this crawler stored, and one it never read answers 404 not_stored. */
+export type FacebookPageRawPart =
+	| 'page'
+	| 'posts'
+	| 'reels'
+	| 'photos'
+	| 'events'
+	| 'videos'
+	| 'albums'
+	| 'tagged_photos'
+	| 'about'
+	| 'followers'
+	| 'following';
+
+export type FacebookPageListPart =
+	'posts' | 'reels' | 'photos' | 'events' | 'videos' | 'albums' | 'tagged_photos' | 'followers' | 'following';
+
+/** The options of `/v2/facebook/page`: its parts, and how to read them. */
+export interface FacebookPageOptions extends FacebookPageParts {
+	/** The Page to read: the name at the end of its link, such as `natgeo` from https://www.facebook.com/natgeo, its numeric id, such as `100044623170418`, or its whole link. A person's public profile reads the same way. */
 	handle?: string;
+	/** A link instead of `handle`, read the same way. */
+	url?: string;
+	/** A Page's numeric id. */
+	page_id?: string;
+	/** `true`, or a list of parts, to read those parts as the platform sent them. Each one answers a plain JSON object. */
+	raw?: true | readonly FacebookPageRawPart[];
 	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
-	cached?: Cached | { readonly [K in 'account']?: Cached };
+	cached?:
+		| Cached
+		| {
+				readonly [
+					K in
+						| 'page'
+						| 'posts'
+						| 'reels'
+						| 'photos'
+						| 'events'
+						| 'videos'
+						| 'albums'
+						| 'tagged_photos'
+						| 'about'
+						| 'followers'
+						| 'following'
+						| 'email'
+				]?: Cached;
+		  };
+	/** A comma list of files to save for the included parts: `profile_picture`, `image`, `video`. Each item links its saved files under `files`. Each saved file’s link stops working at the Unix time in its `e` parameter, so download the files you keep. Leave this parameter out to use the platform links instead. */
+	files?: 'profile_picture' | 'image' | 'video' | ReadonlyArray<'profile_picture' | 'image' | 'video'>;
+	/** The `next_cursor` of an earlier answer, with `include` naming that one list. */
+	cursor?: string;
+	/** Keep `posts` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
+	posts_since?: DateInput;
+	/** Keep `posts` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
+	posts_until?: DateInput;
+	/** Keep `reels` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
+	reels_since?: DateInput;
+	/** Keep `reels` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
+	reels_until?: DateInput;
+	/** Keep `events` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
+	events_since?: DateInput;
+	/** Keep `events` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
+	events_until?: DateInput;
+	/** Keep `videos` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
+	videos_since?: DateInput;
+	/** Keep `videos` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
+	videos_until?: DateInput;
+	/** An HTTPS URL that gets a POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. This call takes no `Idempotency-Key`, so sending it again is a new call: it is charged again and starts its own jobs. */
+	callback_url?: string;
+	/** The `Authorization` header of the POST to `callback_url`, such as `Bearer <your secret>`. The client sends it in the `Callback-Authorization` header, never in the URL. */
+	callback_authorization?: string;
 	/** The API's comma list of parts, such as `'account,posts:20'`, in place of the part options. Not together with them. */
 	include?: string;
 }
 
-/** The `data` of a `/v2/xiaohongshu/creator` answer: each part you asked for under its key, null when it failed. */
-export interface XiaohongshuCreatorData {
-	/** Profile: Name, bio, avatar, follower and following counts, likes and saves, IP location, profession tags and the covers of the latest notes. $0.0007. Default. */
-	account?: XiaohongshuCreator | null;
+/** The `data` of a `/v2/facebook/page` answer: each part you asked for under its key, null when it failed. */
+export interface FacebookPageData {
+	/** Page details: Name, category, followers, following, description, websites, address, linked accounts, verified flag and profile picture. $0.0010. Takes `page:raw`. Default. */
+	page?: FacebookPage | null;
+	/** Posts: The Page's posts, newest first: text, photos, videos, links and shared posts, with reactions by kind, comments, shares and views. `views` counts every play and is the number the Reels tab shows. $0.59 per 1,000 distinct posts. With no count it reads 3 posts (about 4 s); a call answers up to 237 (about 289 s) and runs a larger count as a job. Takes `posts_since` and `posts_until`. Takes `posts:raw`. Default. */
+	posts?: Page<FacebookPost> | null;
+	/** Reels: The Page's reels, each with its text, views, reactions, comments, shares, length and post time. `views` counts every play and is the number the Reels tab shows. The Reels tab rounds it down, and Posts gives the full number. $0.18 per 1,000 distinct reels, at least 5 a call. With no count it reads 10 reels (about 15 s); a call answers up to 200 (about 287 s) and runs a larger count as a job. Takes `reels_since` and `reels_until`. Takes `reels:raw`. */
+	reels?: Page<FacebookReel> | null;
+	/** Photos: The photos the Page shows, each with its picture, size and alt text. Facebook gives a photo in this list no post time. $0.089 per 1,000 distinct photos. With no count it reads 8 photos (about 12 s); a call answers up to 192 (about 281 s) and runs a larger count as a job. Takes `photos:raw`. */
+	photos?: Page<FacebookPhoto> | null;
+	/** Events: The events the Page hosts, each with its name, time, place and host. $0.11 per 1,000 distinct events. With no count it reads 8 events (about 6 s); a call answers up to 384 (about 288 s) and runs a larger count as a job. Takes `events_since` and `events_until`. Takes `events:raw`. */
+	events?: Page<FacebookEventDetails> | null;
+	/** Videos: The Page's videos, each with its title, text, views, reactions by kind, length and post time. $0.064 per 1,000 distinct videos. With no count it reads 12 videos (about 7 s); a call answers up to 516 (about 289 s) and runs a larger count as a job. Takes `videos_since` and `videos_until`. Takes `videos:raw`. */
+	videos?: Page<FacebookVideo> | null;
+	/** Albums: The Page's photo albums, each with its title, cover and number of photos and videos. $0.045 per 1,000 distinct albums. With no count it reads 8 albums (about 7 s); a call answers up to 344 (about 286 s) and runs a larger count as a job. Takes `albums:raw`. */
+	albums?: Page<FacebookAlbum> | null;
+	/** Tagged photos: Photos and videos others tagged the Page in, each with its picture, author and post time. $0.035 per 1,000 distinct photos, at least 5 a call. With no count it reads 20 photos (about 4 s); a call answers up to 1,302 (about 290 s) and runs a larger count as a job. Takes `tagged_photos:raw`. */
+	tagged_photos?: Page<FacebookSetPhoto> | null;
+	/** About details: The Page's About lines: rating, price range, services, owner, creation date and contact links. A person's profile gives work, school and home town. $0.0024. Takes `about:raw`. */
+	about?: FacebookPageAbout | null;
+	/** Followers: The followers the Page shows, each with its name, link, picture and the line under the name. $0.092 per 1,000 distinct followers. With no count it reads 20 followers (about 9 s); a call answers up to 864 (about 289 s) and runs a larger count as a job. Takes `followers:raw`. */
+	followers?: Page<FacebookPerson> | null;
+	/** Following: The accounts the Page follows and shows, each with its name, link, picture and the line under the name. $0.081 per 1,000 distinct accounts. With no count it reads 20 accounts (about 6 s); a call answers up to 1,368 (about 289 s) and runs a larger count as a job. Takes `following:raw`. */
+	following?: Page<FacebookPerson> | null;
+	/** Email: The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. With no email and a `run.partial_reason`, the search is not finished, because some pages were not read yet. Call again in about 30 seconds or use `email:thorough`. $0.0200. */
+	email?: ContactFindResult | null;
 }
 
-export type XiaohongshuCreatorAnswer<O = {}> = SubjectAnswer<
-	XiaohongshuCreatorResponse,
-	Answered<XiaohongshuCreatorData, O, never>
+export type FacebookPageAnswer<O = {}> = SubjectAnswer<
+	FacebookPageResponse,
+	Answered<FacebookPageData, O, FacebookPageRawPart>
 >;
 
-export type XiaohongshuNoteResponse = {
+export type FacebookPageItemsOptions = Omit<
+	FacebookPageOptions,
+	'page' | 'about' | 'email' | 'cursor' | 'callback_url' | 'callback_authorization'
+>;
+
+export type FacebookPostResponse = {
+	/** Each part you asked for, under its name. */
 	data: {
-		/** Note details */
-		note?: XiaohongshuNote | null;
-		/** Comments */
+		/** Text, post time, author, media, views, reactions by kind, comment count and shares. `views` counts every play and is the number the Reels tab shows. */
+		post?: FacebookPost | null;
+		/** Its top-level comments, each with its text, author, reactions, reply count and time. */
 		comments?: {
-			/** The comments, each once. */
-			items: Array<XiaohongshuComment>;
+			/** The comments, newest first, each once. */
+			items: Array<FacebookComment>;
 			/** Send it as `cursor`, with `include` naming this list, to read on. */
 			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The words spoken in the video as text, and whether they are Facebook's translation. */
+		transcript?: FacebookCaptionTrack | null;
+		/** The Page or person that published the post: name, category, followers, description and links. */
+		author?: FacebookPage | null;
+		/** The full count of each reaction kind and the first people who reacted, 10 at most. */
+		reactions?: FacebookPostReactions | null;
+		/** The full count of shares and the first people Facebook names who shared the post. */
+		shares?: FacebookPostShares | null;
+	};
+	meta: V2Meta;
+	/** Present when a part failed. A failed part is not billed. A part that answered stored data in place of a failed live read is billed as a saved read and is not listed here: its `live_error` in `meta.parts` names the failure. */
+	errors?: Array<V2PartError>;
+	/** Present when a list’s count is past what one call answers. The list in `data` holds the items this call answered, and each job here reads the rest of its `part`. */
+	jobs?: Array<
+		V2Job & {
+			/** The list the job reads the rest of, as `include` names it. */
+			part: string;
+		}
+	>;
+};
+
+/** The parts of `/v2/facebook/post` to read, each by its own option. */
+export interface FacebookPostParts {
+	/** Post details: Text, post time, author, media, views, reactions by kind, comment count and shares. `views` counts every play and is the number the Reels tab shows. $0.00062. Takes `post:raw`. Default. `true` reads it. */
+	post?: boolean;
+	/** Comments: Its top-level comments, each with its text, author, reactions, reply count and time. $0.15 per 1,000 distinct comments, at least 5 a call. Its replies, read with `comments_replies`, cost $0.16 per 1,000 replies. With no count it reads 20 comments (about 38 s); a call answers up to 150 (about 283 s) and runs a larger count as a job. Takes `comments_since` and `comments_until`. Takes `comments:raw`. Default. `true` reads its default count, and a number reads that many. */
+	comments?: boolean | number;
+	/** Transcript: The words spoken in the video as text, and whether they are Facebook's translation. $0.0011. Takes `transcript:raw`. `true` reads it. */
+	transcript?: boolean;
+	/** Author profile: The Page or person that published the post: name, category, followers, description and links. $0.0010. Takes `author:raw`. `true` reads it. */
+	author?: boolean;
+	/** Reactions: The full count of each reaction kind and the first people who reacted, 10 at most. $0.00076. Takes `reactions:raw`. `true` reads it. */
+	reactions?: boolean;
+	/** Shares: The full count of shares and the first people Facebook names who shared the post. $0.00064. Takes `shares:raw`. `true` reads it. */
+	shares?: boolean;
+}
+
+export type FacebookPostRawPart = 'post' | 'comments' | 'transcript' | 'author' | 'reactions' | 'shares';
+
+export type FacebookPostListPart = 'comments';
+
+/** The options of `/v2/facebook/post`: its parts, and how to read them. */
+export interface FacebookPostOptions extends FacebookPostParts {
+	/** The post's link as your browser shows it, such as https://www.facebook.com/reel/985176134108927: a post, reel, video, watch, photo, group post or share link. */
+	url?: string;
+	/** The number of a Page's post, a group's post, a reel or a video, as the post's id or its link names it. A photo's own number answers 404, so send the photo's link as url. */
+	post_id?: string;
+	/** `true`, or a list of parts, to read those parts as the platform sent them. Each one answers a plain JSON object. */
+	raw?: true | readonly FacebookPostRawPart[];
+	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
+	cached?: Cached | { readonly [K in 'post' | 'comments' | 'transcript' | 'author' | 'reactions' | 'shares']?: Cached };
+	/** A comma list of files to save for the included parts: `profile_picture`, `image`, `video`. Each item links its saved files under `files`. Each saved file’s link stops working at the Unix time in its `e` parameter, so download the files you keep. Leave this parameter out to use the platform links instead. */
+	files?: 'profile_picture' | 'image' | 'video' | ReadonlyArray<'profile_picture' | 'image' | 'video'>;
+	/** The `next_cursor` of an earlier answer, with `include` naming that one list. */
+	cursor?: string;
+	/** Keep `comments` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
+	comments_since?: DateInput;
+	/** Keep `comments` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
+	comments_until?: DateInput;
+	/** For `comments`. Reads the first replies under each comment, up to this many a comment, as its `replies_items`. A comment with replies costs one read more, and each reply counts as one item. Needs `v2_shape=true`. A whole number, 1 to 150. */
+	comments_replies?: number;
+	/** For `comments`. The order of the comments: `relevance` is Facebook's own, which leaves out comments it takes for spam, `newest` and `oldest` go by date, and `all` is by relevance with no comment left out. Default `relevance`. */
+	comments_sort?: 'relevance' | 'newest' | 'oldest' | 'all';
+	/** For `reactions`. Lists only the people who gave this reaction. The counts stay those of every kind. */
+	reactions_reaction?: 'like' | 'love' | 'care' | 'haha' | 'wow' | 'sad' | 'angry';
+	/** An HTTPS URL that gets a POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. This call takes no `Idempotency-Key`, so sending it again is a new call: it is charged again and starts its own jobs. */
+	callback_url?: string;
+	/** The `Authorization` header of the POST to `callback_url`, such as `Bearer <your secret>`. The client sends it in the `Callback-Authorization` header, never in the URL. */
+	callback_authorization?: string;
+	/** The API's comma list of parts, such as `'account,posts:20'`, in place of the part options. Not together with them. */
+	include?: string;
+}
+
+/** The `data` of a `/v2/facebook/post` answer: each part you asked for under its key, null when it failed. */
+export interface FacebookPostData {
+	/** Post details: Text, post time, author, media, views, reactions by kind, comment count and shares. `views` counts every play and is the number the Reels tab shows. $0.00062. Takes `post:raw`. Default. */
+	post?: FacebookPost | null;
+	/** Comments: Its top-level comments, each with its text, author, reactions, reply count and time. $0.15 per 1,000 distinct comments, at least 5 a call. Its replies, read with `comments_replies`, cost $0.16 per 1,000 replies. With no count it reads 20 comments (about 38 s); a call answers up to 150 (about 283 s) and runs a larger count as a job. Takes `comments_since` and `comments_until`. Takes `comments:raw`. Default. */
+	comments?: Page<FacebookComment> | null;
+	/** Transcript: The words spoken in the video as text, and whether they are Facebook's translation. $0.0011. Takes `transcript:raw`. */
+	transcript?: FacebookCaptionTrack | null;
+	/** Author profile: The Page or person that published the post: name, category, followers, description and links. $0.0010. Takes `author:raw`. */
+	author?: FacebookPage | null;
+	/** Reactions: The full count of each reaction kind and the first people who reacted, 10 at most. $0.00076. Takes `reactions:raw`. */
+	reactions?: FacebookPostReactions | null;
+	/** Shares: The full count of shares and the first people Facebook names who shared the post. $0.00064. Takes `shares:raw`. */
+	shares?: FacebookPostShares | null;
+}
+
+export type FacebookPostAnswer<O = {}> = SubjectAnswer<
+	FacebookPostResponse,
+	Answered<FacebookPostData, O, FacebookPostRawPart>
+>;
+
+export type FacebookPostItemsOptions = Omit<
+	FacebookPostOptions,
+	'post' | 'transcript' | 'author' | 'reactions' | 'shares' | 'cursor' | 'callback_url' | 'callback_authorization'
+>;
+
+export type ThreadsPersonResponse = {
+	/** Each part you asked for, under its name. */
+	data: {
+		/** Name, bio, links, exact followers, thread count, check, picture, topics and the followers of its Instagram account. */
+		account?: ThreadsPerson | null;
+		/** Its posts, newest first after the pinned ones, each with its likes, replies, reposts, quotes and shares and the author's own next posts. */
+		posts?: {
+			/** The posts, newest first, each once. */
+			items: Array<ThreadsPersonPost>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The replies it wrote, newest first, each with the posts it answers. */
+		replies?: {
+			/** The replies, newest first, each once. */
+			items: Array<ThreadsPersonReply>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The posts it reposted, latest repost first. */
+		reposts?: {
+			/** The posts, each once. */
+			items: Array<ThreadsPost>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** Its posts that hold a photo or video, newest first. */
+		media?: {
+			/** The posts, newest first, each once. */
+			items: Array<ThreadsPersonPost>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. With no email and a `run.partial_reason`, the search is not finished, because some pages were not read yet. Call again in about 30 seconds or use `email:thorough`. */
+		email?: ContactFindResult | null;
+		/** Join date, country and former usernames of the Instagram account with the same handle. Threads shows its own only to people who log in. Send `account` with it, as in `include=account,about`. */
+		about?: InstagramAbout | null;
+	};
+	meta: V2Meta;
+	/** Present when a part failed. A failed part is not billed. A part that answered stored data in place of a failed live read is billed as a saved read and is not listed here: its `live_error` in `meta.parts` names the failure. */
+	errors?: Array<V2PartError>;
+	/** Present when a list’s count is past what one call answers. The list in `data` holds the items this call answered, and each job here reads the rest of its `part`. */
+	jobs?: Array<
+		V2Job & {
+			/** The list the job reads the rest of, as `include` names it. */
+			part: string;
+		}
+	>;
+};
+
+/** The parts of `/v2/threads/creator` to read, each by its own option. */
+export interface ThreadsPersonParts {
+	/** Profile: Name, bio, links, exact followers, thread count, check, picture, topics and the followers of its Instagram account. $0.00037. Takes `account:raw`. Default. `true` reads it. */
+	account?: boolean;
+	/** Posts: Its posts, newest first after the pinned ones, each with its likes, replies, reposts, quotes and shares and the author's own next posts. $0.022 per 1,000 distinct posts, at least 5 a call. With no count it reads 20 posts (about 6 s); a call answers up to 675 (about 141 s) and runs a larger count as a job. Takes `posts_since` and `posts_until`. Takes `posts:raw`. Default. `true` reads its default count, and a number reads that many. */
+	posts?: boolean | number;
+	/** Replies: The replies it wrote, newest first, each with the posts it answers. $0.03 per 1,000 distinct replies, at least 5 a call. With no count it reads 20 replies (about 4 s); a call answers up to 575 (about 72 s) and runs a larger count as a job. Takes `replies_since` and `replies_until`. Takes `replies:raw`. `true` reads its default count, and a number reads that many. */
+	replies?: boolean | number;
+	/** Reposts: The posts it reposted, latest repost first. $0.026 per 1,000 distinct posts, at least 5 a call. With no count it reads 20 posts (about 2 s); a call answers up to 500 (about 38 s) and runs a larger count as a job. Takes `reposts:raw`. `true` reads its default count, and a number reads that many. */
+	reposts?: boolean | number;
+	/** Media: Its posts that hold a photo or video, newest first. $0.034 per 1,000 distinct posts, at least 5 a call. With no count it reads 15 posts (about 2 s); a call answers up to 675 (about 59 s) and runs a larger count as a job. Takes `media_since` and `media_until`. Takes `media:raw`. `true` reads its default count, and a number reads that many. */
+	media?: boolean | number;
+	/** Email: The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. With no email and a `run.partial_reason`, the search is not finished, because some pages were not read yet. Call again in about 30 seconds or use `email:thorough`. $0.0200. `true` reads it, and `'fast'` or `'thorough'` sets how. */
+	email?: boolean | 'fast' | 'thorough';
+	/** About this account: Join date, country and former usernames of the Instagram account with the same handle. Threads shows its own only to people who log in. Send `account` with it, as in `include=account,about`. $0.0100. `true` reads it. */
+	about?: boolean;
+}
+
+export type ThreadsPersonRawPart = 'account' | 'posts' | 'replies' | 'reposts' | 'media';
+
+export type ThreadsPersonListPart = 'posts' | 'replies' | 'reposts' | 'media';
+
+/** The options of `/v2/threads/creator`: its parts, and how to read them. */
+export interface ThreadsPersonOptions extends ThreadsPersonParts {
+	/** The account's handle, the name in its profile link. Type `dexerto`, `@dexerto` or paste `https://www.threads.com/@dexerto`. An older threads.net link works too. An account's Threads number, such as `63479769390`, goes in `user_id`, because a handle can be all digits too. */
+	handle?: string;
+	/** A link instead of `handle`, read the same way. */
+	url?: string;
+	/** An account's numeric Threads id, another number than its Instagram id. */
+	user_id?: string;
+	/** `true`, or a list of parts, to read those parts as the platform sent them. Each one answers a plain JSON object. */
+	raw?: true | readonly ThreadsPersonRawPart[];
+	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
+	cached?:
+		Cached | { readonly [K in 'account' | 'posts' | 'replies' | 'reposts' | 'media' | 'email' | 'about']?: Cached };
+	/** The `next_cursor` of an earlier answer, with `include` naming that one list. */
+	cursor?: string;
+	/** Keep `posts` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
+	posts_since?: DateInput;
+	/** Keep `posts` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
+	posts_until?: DateInput;
+	/** Keep `replies` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
+	replies_since?: DateInput;
+	/** Keep `replies` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
+	replies_until?: DateInput;
+	/** Keep `media` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
+	media_since?: DateInput;
+	/** Keep `media` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
+	media_until?: DateInput;
+	/** An HTTPS URL that gets a POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. This call takes no `Idempotency-Key`, so sending it again is a new call: it is charged again and starts its own jobs. */
+	callback_url?: string;
+	/** The `Authorization` header of the POST to `callback_url`, such as `Bearer <your secret>`. The client sends it in the `Callback-Authorization` header, never in the URL. */
+	callback_authorization?: string;
+	/** The API's comma list of parts, such as `'account,posts:20'`, in place of the part options. Not together with them. */
+	include?: string;
+}
+
+/** The `data` of a `/v2/threads/creator` answer: each part you asked for under its key, null when it failed. */
+export interface ThreadsPersonData {
+	/** Profile: Name, bio, links, exact followers, thread count, check, picture, topics and the followers of its Instagram account. $0.00037. Takes `account:raw`. Default. */
+	account?: ThreadsPerson | null;
+	/** Posts: Its posts, newest first after the pinned ones, each with its likes, replies, reposts, quotes and shares and the author's own next posts. $0.022 per 1,000 distinct posts, at least 5 a call. With no count it reads 20 posts (about 6 s); a call answers up to 675 (about 141 s) and runs a larger count as a job. Takes `posts_since` and `posts_until`. Takes `posts:raw`. Default. */
+	posts?: Page<ThreadsPersonPost> | null;
+	/** Replies: The replies it wrote, newest first, each with the posts it answers. $0.03 per 1,000 distinct replies, at least 5 a call. With no count it reads 20 replies (about 4 s); a call answers up to 575 (about 72 s) and runs a larger count as a job. Takes `replies_since` and `replies_until`. Takes `replies:raw`. */
+	replies?: Page<ThreadsPersonReply> | null;
+	/** Reposts: The posts it reposted, latest repost first. $0.026 per 1,000 distinct posts, at least 5 a call. With no count it reads 20 posts (about 2 s); a call answers up to 500 (about 38 s) and runs a larger count as a job. Takes `reposts:raw`. */
+	reposts?: Page<ThreadsPost> | null;
+	/** Media: Its posts that hold a photo or video, newest first. $0.034 per 1,000 distinct posts, at least 5 a call. With no count it reads 15 posts (about 2 s); a call answers up to 675 (about 59 s) and runs a larger count as a job. Takes `media_since` and `media_until`. Takes `media:raw`. */
+	media?: Page<ThreadsPersonPost> | null;
+	/** Email: The best business email we find for the account, from its bio, links and sibling accounts. An answer with no email is not billed. With no email and a `run.partial_reason`, the search is not finished, because some pages were not read yet. Call again in about 30 seconds or use `email:thorough`. $0.0200. */
+	email?: ContactFindResult | null;
+	/** About this account: Join date, country and former usernames of the Instagram account with the same handle. Threads shows its own only to people who log in. Send `account` with it, as in `include=account,about`. $0.0100. */
+	about?: InstagramAbout | null;
+}
+
+export type ThreadsPersonAnswer<O = {}> = SubjectAnswer<
+	ThreadsPersonResponse,
+	Answered<ThreadsPersonData, O, ThreadsPersonRawPart>
+>;
+
+export type ThreadsPersonItemsOptions = Omit<
+	ThreadsPersonOptions,
+	'account' | 'email' | 'about' | 'cursor' | 'callback_url' | 'callback_authorization'
+>;
+
+export type ThreadsPostResponse = {
+	/** Each part you asked for, under its name. */
+	data: {
+		/** Text, photos and videos, link card, poll, topic, author, the post it quotes, and its likes, replies, reposts, quotes and shares. */
+		post?: ThreadsPost | null;
+		/** How many times the post was seen, as an exact number. */
+		views?: ThreadsPostViews | null;
+		/** The replies Threads ranks first, each with its text, media, counts, author and the replies under it. Threads shows about 20, and `total` is the full count. */
+		comments?: {
+			/** The replies, each once. */
+			items: Array<ThreadsReply>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The author's own next posts under this one, in reading order. A post with none is not billed for them. */
+		thread?: Array<ThreadsPost> | null;
+		/** For a reply, the posts it answers, from the first post of the thread down. A post that answers none is not billed for them. */
+		parents?: Array<ThreadsPost> | null;
+	};
+	meta: V2Meta;
+	/** Present when a part failed. A failed part is not billed. A part that answered stored data in place of a failed live read is billed as a saved read and is not listed here: its `live_error` in `meta.parts` names the failure. */
+	errors?: Array<V2PartError>;
+	/** Present when a list’s count is past what one call answers. The list in `data` holds the items this call answered, and each job here reads the rest of its `part`. */
+	jobs?: Array<
+		V2Job & {
+			/** The list the job reads the rest of, as `include` names it. */
+			part: string;
+		}
+	>;
+};
+
+/** The parts of `/v2/threads/post` to read, each by its own option. */
+export interface ThreadsPostParts {
+	/** Post details: Text, photos and videos, link card, poll, topic, author, the post it quotes, and its likes, replies, reposts, quotes and shares. $0.00014. Takes `post:raw`. Default. `true` reads it. */
+	post?: boolean;
+	/** Views: How many times the post was seen, as an exact number. $0.00048. Default. `true` reads it. */
+	views?: boolean;
+	/** Replies: The replies Threads ranks first, each with its text, media, counts, author and the replies under it. Threads shows about 20, and `total` is the full count. $0.011 per 1,000 distinct replies, at least 5 a call. With no count it reads 20 replies (about 5 s); a call answers up to 1,220 (about 286 s) and runs a larger count as a job. Takes `comments:raw`. Default. `true` reads its default count, and a number reads that many. */
+	comments?: boolean | number;
+	/** Author's next posts: The author's own next posts under this one, in reading order. A post with none is not billed for them. $0.00032. Takes `thread:raw`. `true` reads it. */
+	thread?: boolean;
+	/** Posts above: For a reply, the posts it answers, from the first post of the thread down. A post that answers none is not billed for them. $0.00014. Takes `parents:raw`. `true` reads it. */
+	parents?: boolean;
+}
+
+export type ThreadsPostRawPart = 'post' | 'comments' | 'thread' | 'parents';
+
+export type ThreadsPostListPart = 'comments';
+
+/** The options of `/v2/threads/post`: its parts, and how to read them. */
+export interface ThreadsPostOptions extends ThreadsPostParts {
+	/** The post or reply to read: its link, such as `https://www.threads.com/@nasa/post/DgqUeutEh_9`, on threads.net too, the link its share button copies, or its number, such as `4047137287808622589`. */
+	post_id?: string;
+	/** A link instead of `post_id`, read the same way. */
+	url?: string;
+	/** `true`, or a list of parts, to read those parts as the platform sent them. Each one answers a plain JSON object. */
+	raw?: true | readonly ThreadsPostRawPart[];
+	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
+	cached?: Cached | { readonly [K in 'post' | 'views' | 'comments' | 'thread' | 'parents']?: Cached };
+	/** The `next_cursor` of an earlier answer, with `include` naming that one list. */
+	cursor?: string;
+	/** For `comments`. top lists what Threads ranks first, recent the newest first. */
+	comments_order?: 'top' | 'recent';
+	/** An HTTPS URL that gets a POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. This call takes no `Idempotency-Key`, so sending it again is a new call: it is charged again and starts its own jobs. */
+	callback_url?: string;
+	/** The `Authorization` header of the POST to `callback_url`, such as `Bearer <your secret>`. The client sends it in the `Callback-Authorization` header, never in the URL. */
+	callback_authorization?: string;
+	/** The API's comma list of parts, such as `'account,posts:20'`, in place of the part options. Not together with them. */
+	include?: string;
+}
+
+/** The `data` of a `/v2/threads/post` answer: each part you asked for under its key, null when it failed. */
+export interface ThreadsPostData {
+	/** Post details: Text, photos and videos, link card, poll, topic, author, the post it quotes, and its likes, replies, reposts, quotes and shares. $0.00014. Takes `post:raw`. Default. */
+	post?: ThreadsPost | null;
+	/** Views: How many times the post was seen, as an exact number. $0.00048. Default. */
+	views?: ThreadsPostViews | null;
+	/** Replies: The replies Threads ranks first, each with its text, media, counts, author and the replies under it. Threads shows about 20, and `total` is the full count. $0.011 per 1,000 distinct replies, at least 5 a call. With no count it reads 20 replies (about 5 s); a call answers up to 1,220 (about 286 s) and runs a larger count as a job. Takes `comments:raw`. Default. */
+	comments?: Page<ThreadsReply> | null;
+	/** Author's next posts: The author's own next posts under this one, in reading order. A post with none is not billed for them. $0.00032. Takes `thread:raw`. */
+	thread?: Array<ThreadsPost> | null;
+	/** Posts above: For a reply, the posts it answers, from the first post of the thread down. A post that answers none is not billed for them. $0.00014. Takes `parents:raw`. */
+	parents?: Array<ThreadsPost> | null;
+}
+
+export type ThreadsPostAnswer<O = {}> = SubjectAnswer<
+	ThreadsPostResponse,
+	Answered<ThreadsPostData, O, ThreadsPostRawPart>
+>;
+
+export type ThreadsPostItemsOptions = Omit<
+	ThreadsPostOptions,
+	'post' | 'views' | 'thread' | 'parents' | 'cursor' | 'callback_url' | 'callback_authorization'
+>;
+
+export type XPersonResponse = {
+	/** Each part you asked for, under its name. */
+	data: {
+		/** Name, bio, location, website, join date, check, followers, following, tweet and media counts and the tweets it liked. */
+		account?: XUser | null;
+		/** Its tweets and reposts, newest first after the pinned one, with their counts. `posts_since_id` keeps only those newer than a tweet you hold. For most people X gives the pinned one and the 4 latest. A business or government account, with a gold or grey check, gives more. */
+		posts?: {
+			/** The posts, newest first, each once. */
+			items: Array<XPost>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The account's about 100 tweets with the most likes, most liked first, with their counts. X gives none for many business and government accounts, and an empty list is not billed. */
+		top_posts?: {
+			/** The posts, each once. */
+			items: Array<XPost>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+			/** Why the list is empty: `most_liked_not_shown` for a gold or grey check account whose posts X shows a visitor only by date; null when it lists posts, and for an account with none. */
+			empty_reason: string | null;
+		} | null;
+		/** The tweets the person picked for their profile's Highlights tab. */
+		highlights?: {
+			/** The posts, each once. */
+			items: Array<XPost>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The accounts X suggests next to this one. */
+		similar?: {
+			/** The users, each once. */
+			items: Array<XUser>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
 			has_more: boolean;
 			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
 			resumes_at?: string | null;
@@ -3925,6 +17147,261 @@ export type XiaohongshuNoteResponse = {
 	/** Present when a list’s count is past what one call answers. The list in `data` holds the items this call answered, and each job here reads the rest of its `part`. */
 	jobs?: Array<
 		V2Job & {
+			/** The list the job reads the rest of, as `include` names it. */
+			part: string;
+		}
+	>;
+};
+
+/** The parts of `/v2/x/creator` to read, each by its own option. */
+export interface XPersonParts {
+	/** Profile: Name, bio, location, website, join date, check, followers, following, tweet and media counts and the tweets it liked. $0.0001. Takes `account:raw`. Default. `true` reads it. */
+	account?: boolean;
+	/** Tweets: Its tweets and reposts, newest first after the pinned one, with their counts. `posts_since_id` keeps only those newer than a tweet you hold. For most people X gives the pinned one and the 4 latest. A business or government account, with a gold or grey check, gives more. $0.008 per 1,000 distinct tweets, at least 5 a call. With no count it reads 20 tweets; a call answers up to 1,280 and runs a larger count as a job. Takes `posts_since` and `posts_until`. Takes `posts:raw`. Default. `true` reads its default count, and a number reads that many. */
+	posts?: boolean | number;
+	/** Most liked tweets: The account's about 100 tweets with the most likes, most liked first, with their counts. X gives none for many business and government accounts, and an empty list is not billed. $0.0077 per 1,000 distinct tweets, at least 20 a call. With no count it reads 20 tweets (about 4 s); a call answers up to 1,200 (about 38 s) and runs a larger count as a job. Takes `top_posts:raw`. `true` reads its default count, and a number reads that many. */
+	top_posts?: boolean | number;
+	/** Highlights: The tweets the person picked for their profile's Highlights tab. $0.0085 per 1,000 distinct tweets, at least 5 a call. With no count it reads 20 tweets (about 5 s); a call answers up to 1,160 (about 288 s) and runs a larger count as a job. Takes `highlights:raw`. `true` reads its default count, and a number reads that many. */
+	highlights?: boolean | number;
+	/** Similar accounts: The accounts X suggests next to this one. $0.0027 per 1,000 distinct accounts, at least 5 a call. With no count it reads 20 accounts (about 3 s); a call answers up to 3,399 (about 288 s) and runs a larger count as a job. Takes `similar:raw`. `true` reads its default count, and a number reads that many. */
+	similar?: boolean | number;
+}
+
+export type XPersonRawPart = 'account' | 'posts' | 'top_posts' | 'highlights' | 'similar';
+
+export type XPersonListPart = 'posts' | 'top_posts' | 'highlights' | 'similar';
+
+/** The options of `/v2/x/creator`: its parts, and how to read them. */
+export interface XPersonOptions extends XPersonParts {
+	/** The account's handle, the name in its profile link. Type `NASA`, `@NASA` or paste `https://x.com/NASA`. An older twitter.com link works too. */
+	handle?: string;
+	/** A link instead of `handle`, read the same way. */
+	url?: string;
+	/** An account's numeric id. */
+	user_id?: string;
+	/** `true`, or a list of parts, to read those parts as the platform sent them. Each one answers a plain JSON object. */
+	raw?: true | readonly XPersonRawPart[];
+	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
+	cached?: Cached | { readonly [K in 'account' | 'posts' | 'top_posts' | 'highlights' | 'similar']?: Cached };
+	/** The `next_cursor` of an earlier answer, with `include` naming that one list. */
+	cursor?: string;
+	/** Keep `posts` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
+	posts_since?: DateInput;
+	/** Keep `posts` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
+	posts_until?: DateInput;
+	/** For `posts`. Keep only posts that hold a photo or a video. `any` takes both and `video` takes GIFs too. A repost counts by the post it shares. After about 8 seconds a live call answers the posts it found, fewer than asked or none, with a cursor to read on. */
+	posts_media?: 'any' | 'photo' | 'video';
+	/** For `posts`. `true` leaves out the posts of others that the account reposted. Default `false`. After about 8 seconds a live call answers the posts it found, fewer than asked or none, with a cursor to read on. */
+	posts_exclude_reposts?: boolean;
+	/** For `posts`. `true` leaves out the post pinned to the top of the profile. Default `false`. */
+	posts_exclude_pinned?: boolean;
+	/** For `posts`. The id of a post you already hold. The list answers and bills only the posts written after it, and ends there, also when that post was deleted. `stopped` says `since` when the list got back to it, and `limit` when X showed no older post before that. Send it again with `cursor`. */
+	posts_since_id?: string;
+	/** An HTTPS URL that gets a POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. This call takes no `Idempotency-Key`, so sending it again is a new call: it is charged again and starts its own jobs. */
+	callback_url?: string;
+	/** The `Authorization` header of the POST to `callback_url`, such as `Bearer <your secret>`. The client sends it in the `Callback-Authorization` header, never in the URL. */
+	callback_authorization?: string;
+	/** The API's comma list of parts, such as `'account,posts:20'`, in place of the part options. Not together with them. */
+	include?: string;
+}
+
+/** The `data` of a `/v2/x/creator` answer: each part you asked for under its key, null when it failed. */
+export interface XPersonData {
+	/** Profile: Name, bio, location, website, join date, check, followers, following, tweet and media counts and the tweets it liked. $0.0001. Takes `account:raw`. Default. */
+	account?: XUser | null;
+	/** Tweets: Its tweets and reposts, newest first after the pinned one, with their counts. `posts_since_id` keeps only those newer than a tweet you hold. For most people X gives the pinned one and the 4 latest. A business or government account, with a gold or grey check, gives more. $0.008 per 1,000 distinct tweets, at least 5 a call. With no count it reads 20 tweets; a call answers up to 1,280 and runs a larger count as a job. Takes `posts_since` and `posts_until`. Takes `posts:raw`. Default. */
+	posts?: Page<XPost> | null;
+	/** Most liked tweets: The account's about 100 tweets with the most likes, most liked first, with their counts. X gives none for many business and government accounts, and an empty list is not billed. $0.0077 per 1,000 distinct tweets, at least 20 a call. With no count it reads 20 tweets (about 4 s); a call answers up to 1,200 (about 38 s) and runs a larger count as a job. Takes `top_posts:raw`. */
+	top_posts?: Page<XPost> | null;
+	/** Highlights: The tweets the person picked for their profile's Highlights tab. $0.0085 per 1,000 distinct tweets, at least 5 a call. With no count it reads 20 tweets (about 5 s); a call answers up to 1,160 (about 288 s) and runs a larger count as a job. Takes `highlights:raw`. */
+	highlights?: Page<XPost> | null;
+	/** Similar accounts: The accounts X suggests next to this one. $0.0027 per 1,000 distinct accounts, at least 5 a call. With no count it reads 20 accounts (about 3 s); a call answers up to 3,399 (about 288 s) and runs a larger count as a job. Takes `similar:raw`. */
+	similar?: Page<XUser> | null;
+}
+
+export type XPersonAnswer<O = {}> = SubjectAnswer<XPersonResponse, Answered<XPersonData, O, XPersonRawPart>>;
+
+export type XPersonItemsOptions = Omit<
+	XPersonOptions,
+	'account' | 'cursor' | 'callback_url' | 'callback_authorization'
+>;
+
+export type XTweetResponse = {
+	/** Each part you asked for, under its name. */
+	data: {
+		/** Its whole text, photos and videos, poll, link card, author, the tweet it quotes, and its replies, reposts, quotes, likes, bookmarks and views. */
+		post?: XPost | null;
+		/** The replies X ranks first, each with its text, media, counts, author and the answers under it. X shows a signed-out reader about 3 replies per tweet, and `replies` on the tweet is its full count. */
+		comments?: {
+			/** The replies, each once. */
+			items: Array<XReply>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The tweets it replies to, the tweet itself, and its author's own next tweets, in reading order. A tweet in no thread answers alone and is not billed. */
+		thread?: Array<XPost> | null;
+		/** The account that wrote it: name, bio, location, website, join date, check, followers, following and tweet counts. */
+		author?: XUser | null;
+		/** The words said in its video, whole and caption by caption with their times, in the language `transcript_language` names. */
+		transcript?: XTranscript | null;
+		/** Every version of an edited tweet, the newest first, each with its text and counts. A tweet that was never edited answers an empty list and is not billed. */
+		edits?: Array<XPost> | null;
+	};
+	meta: V2Meta;
+	/** Present when a part failed. A failed part is not billed. A part that answered stored data in place of a failed live read is billed as a saved read and is not listed here: its `live_error` in `meta.parts` names the failure. */
+	errors?: Array<V2PartError>;
+	/** Present when a list’s count is past what one call answers. The list in `data` holds the items this call answered, and each job here reads the rest of its `part`. */
+	jobs?: Array<
+		V2Job & {
+			/** The list the job reads the rest of, as `include` names it. */
+			part: string;
+		}
+	>;
+};
+
+/** The parts of `/v2/x/post` to read, each by its own option. */
+export interface XTweetParts {
+	/** Tweet details: Its whole text, photos and videos, poll, link card, author, the tweet it quotes, and its replies, reposts, quotes, likes, bookmarks and views. $0.0001. Takes `post:raw`. Default. `true` reads it. */
+	post?: boolean;
+	/** Replies: The replies X ranks first, each with its text, media, counts, author and the answers under it. X shows a signed-out reader about 3 replies per tweet, and `replies` on the tweet is its full count. $0.018 per 1,000 distinct replies. With no count it reads 3 replies (about 3 s); a call answers up to 303 (about 288 s) and runs a larger count as a job. Takes `comments:raw`. Default. `true` reads its default count, and a number reads that many. */
+	comments?: boolean | number;
+	/** Thread: The tweets it replies to, the tweet itself, and its author's own next tweets, in reading order. A tweet in no thread answers alone and is not billed. $0.0001. Takes `thread:raw`. `true` reads it. */
+	thread?: boolean;
+	/** Author: The account that wrote it: name, bio, location, website, join date, check, followers, following and tweet counts. $0.0001. Takes `author:raw`. `true` reads it. */
+	author?: boolean;
+	/** Transcript: The words said in its video, whole and caption by caption with their times, in the language `transcript_language` names. $0.0001. Takes `transcript:raw`. `true` reads it. */
+	transcript?: boolean;
+	/** Edit history: Every version of an edited tweet, the newest first, each with its text and counts. A tweet that was never edited answers an empty list and is not billed. $0.0001. Takes `edits:raw`. `true` reads it. */
+	edits?: boolean;
+}
+
+export type XTweetRawPart = 'post' | 'comments' | 'thread' | 'author' | 'transcript' | 'edits';
+
+export type XTweetListPart = 'comments';
+
+/** The options of `/v2/x/post`: its parts, and how to read them. */
+export interface XTweetOptions extends XTweetParts {
+	/** The tweet to read: its link, such as `https://x.com/NASA/status/2135391832578126157`, on twitter.com too, or only the number at its end. */
+	tweet_id?: string;
+	/** A link instead of `tweet_id`, read the same way. */
+	url?: string;
+	/** `true`, or a list of parts, to read those parts as the platform sent them. Each one answers a plain JSON object. */
+	raw?: true | readonly XTweetRawPart[];
+	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
+	cached?: Cached | { readonly [K in 'post' | 'comments' | 'thread' | 'author' | 'transcript' | 'edits']?: Cached };
+	/** The `next_cursor` of an earlier answer, with `include` naming that one list. */
+	cursor?: string;
+	/** For `transcript`. The caption track's language code; X's first track when left out. */
+	transcript_language?: string;
+	/** An HTTPS URL that gets a POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. This call takes no `Idempotency-Key`, so sending it again is a new call: it is charged again and starts its own jobs. */
+	callback_url?: string;
+	/** The `Authorization` header of the POST to `callback_url`, such as `Bearer <your secret>`. The client sends it in the `Callback-Authorization` header, never in the URL. */
+	callback_authorization?: string;
+	/** The API's comma list of parts, such as `'account,posts:20'`, in place of the part options. Not together with them. */
+	include?: string;
+}
+
+/** The `data` of a `/v2/x/post` answer: each part you asked for under its key, null when it failed. */
+export interface XTweetData {
+	/** Tweet details: Its whole text, photos and videos, poll, link card, author, the tweet it quotes, and its replies, reposts, quotes, likes, bookmarks and views. $0.0001. Takes `post:raw`. Default. */
+	post?: XPost | null;
+	/** Replies: The replies X ranks first, each with its text, media, counts, author and the answers under it. X shows a signed-out reader about 3 replies per tweet, and `replies` on the tweet is its full count. $0.018 per 1,000 distinct replies. With no count it reads 3 replies (about 3 s); a call answers up to 303 (about 288 s) and runs a larger count as a job. Takes `comments:raw`. Default. */
+	comments?: Page<XReply> | null;
+	/** Thread: The tweets it replies to, the tweet itself, and its author's own next tweets, in reading order. A tweet in no thread answers alone and is not billed. $0.0001. Takes `thread:raw`. */
+	thread?: Array<XPost> | null;
+	/** Author: The account that wrote it: name, bio, location, website, join date, check, followers, following and tweet counts. $0.0001. Takes `author:raw`. */
+	author?: XUser | null;
+	/** Transcript: The words said in its video, whole and caption by caption with their times, in the language `transcript_language` names. $0.0001. Takes `transcript:raw`. */
+	transcript?: XTranscript | null;
+	/** Edit history: Every version of an edited tweet, the newest first, each with its text and counts. A tweet that was never edited answers an empty list and is not billed. $0.0001. Takes `edits:raw`. */
+	edits?: Array<XPost> | null;
+}
+
+export type XTweetAnswer<O = {}> = SubjectAnswer<XTweetResponse, Answered<XTweetData, O, XTweetRawPart>>;
+
+export type XTweetItemsOptions = Omit<
+	XTweetOptions,
+	'post' | 'thread' | 'author' | 'transcript' | 'edits' | 'cursor' | 'callback_url' | 'callback_authorization'
+>;
+
+export type XiaohongshuCreatorResponse = {
+	/** Each part you asked for, under its name. */
+	data: {
+		/** Name, bio, avatar, follower and following counts, likes and saves, IP location, profession tags and the covers of the latest notes. */
+		account?: XiaohongshuCreator | null;
+	};
+	meta: V2Meta;
+	/** Present when a part failed. A failed part is not billed. A part that answered stored data in place of a failed live read is billed as a saved read and is not listed here: its `live_error` in `meta.parts` names the failure. */
+	errors?: Array<V2PartError>;
+};
+
+/** The parts of `/v2/xiaohongshu/creator` to read, each by its own option. */
+export interface XiaohongshuCreatorParts {
+	/** Profile: Name, bio, avatar, follower and following counts, likes and saves, IP location, profession tags and the covers of the latest notes. $0.00072. Takes `account:raw`. Default. `true` reads it. */
+	account?: boolean;
+}
+
+export type XiaohongshuCreatorRawPart = 'account';
+
+/** The options of `/v2/xiaohongshu/creator`: its parts, and how to read them. */
+export interface XiaohongshuCreatorOptions extends XiaohongshuCreatorParts {
+	/** The creator's 24-hex user id or `https://www.xiaohongshu.com/user/profile/<id>` link, on rednote.com too. */
+	user_id?: string;
+	/** A link instead of `user_id`, read the same way. */
+	url?: string;
+	/** The red id a creator page shows (小红书号), with or without @, which finds only creators we have saved; any other answers 404 `not_found`. */
+	handle?: string;
+	/** `true`, or a list of parts, to read those parts as the platform sent them. Each one answers a plain JSON object. */
+	raw?: true | readonly XiaohongshuCreatorRawPart[];
+	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
+	cached?: Cached | { readonly [K in 'account']?: Cached };
+	/** The API's comma list of parts, such as `'account,posts:20'`, in place of the part options. Not together with them. */
+	include?: string;
+}
+
+/** The `data` of a `/v2/xiaohongshu/creator` answer: each part you asked for under its key, null when it failed. */
+export interface XiaohongshuCreatorData {
+	/** Profile: Name, bio, avatar, follower and following counts, likes and saves, IP location, profession tags and the covers of the latest notes. $0.00072. Takes `account:raw`. Default. */
+	account?: XiaohongshuCreator | null;
+}
+
+export type XiaohongshuCreatorAnswer<O = {}> = SubjectAnswer<
+	XiaohongshuCreatorResponse,
+	Answered<XiaohongshuCreatorData, O, XiaohongshuCreatorRawPart>
+>;
+
+export type XiaohongshuNoteResponse = {
+	/** Each part you asked for, under its name. */
+	data: {
+		/** Title, text, English translation, posted and updated time, like, comment, save and share counts, topics, mentions, images or video and author. */
+		note?: XiaohongshuNote | null;
+		/** The note's first page of comments, about 10, each with its text, English translation, likes, time, pictures, author and first replies. A logged-out reader gets this first page only. */
+		comments?: {
+			/** The comments, each once. */
+			items: Array<XiaohongshuComment>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+	};
+	meta: V2Meta;
+	/** Present when a part failed. A failed part is not billed. A part that answered stored data in place of a failed live read is billed as a saved read and is not listed here: its `live_error` in `meta.parts` names the failure. */
+	errors?: Array<V2PartError>;
+	/** Present when a list’s count is past what one call answers. The list in `data` holds the items this call answered, and each job here reads the rest of its `part`. */
+	jobs?: Array<
+		V2Job & {
+			/** The list the job reads the rest of, as `include` names it. */
 			part: string;
 		}
 	>;
@@ -3932,25 +17409,29 @@ export type XiaohongshuNoteResponse = {
 
 /** The parts of `/v2/xiaohongshu/note` to read, each by its own option. */
 export interface XiaohongshuNoteParts {
-	/** Note details: Title, text, English translation, posted and updated time, like, comment, save and share counts, topics, mentions, images or video and author. $0.0007. Default. `true` reads it. */
+	/** Note details: Title, text, English translation, posted and updated time, like, comment, save and share counts, topics, mentions, images or video and author. $0.0001. Takes `note:raw`. Default. `true` reads it. */
 	note?: boolean;
-	/** Comments: The note's first page of comments, about 10, each with its text, English translation, likes, time, pictures, author and first replies. A logged-out reader gets this first page only. $0.09675 per 10,000 distinct comments. With no count it reads 20 comments (about 6 s); a call answers up to 1,030 (about 289 s) and runs a larger count as a job. Default. `true` reads its default count, and a number reads that many. */
+	/** Comments: The note's first page of comments, about 10, each with its text, English translation, likes, time, pictures, author and first replies. A logged-out reader gets this first page only. $0.0084 per 1,000 distinct comments, at least 5 a call. With no count it reads 20 comments (about 11 s); a call answers up to 952 (about 286 s) and runs a larger count as a job. Takes `comments:raw`. Default. `true` reads its default count, and a number reads that many. */
 	comments?: boolean | number;
 }
+
+export type XiaohongshuNoteRawPart = 'note' | 'comments';
 
 export type XiaohongshuNoteListPart = 'comments';
 
 /** The options of `/v2/xiaohongshu/note`: its parts, and how to read them. */
 export interface XiaohongshuNoteOptions extends XiaohongshuNoteParts {
-	/** A note id or `https://www.xiaohongshu.com/explore/<id>` link, on rednote.com too. */
+	/** A note's 24-character id or link, on rednote.com too. Many notes do not open by their id, or by a page link with no `xsec_token`, and answer 424 `target_refused`, so send the shared link in `url`. */
 	note_id?: string;
-	/** A link instead of `note_id`, read the same way. */
+	/** The note's shared link: the one Xiaohongshu's app copies, alone or in the text it copies with it, or a page link that still has its `xsec_token`. Many notes open only this way. The `url` of a Search notes result works too. */
 	url?: string;
+	/** `true`, or a list of parts, to read those parts as the platform sent them. Each one answers a plain JSON object. */
+	raw?: true | readonly XiaohongshuNoteRawPart[];
 	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
 	cached?: Cached | { readonly [K in 'note' | 'comments']?: Cached };
 	/** The `next_cursor` of an earlier answer, with `include` naming that one list. */
 	cursor?: string;
-	/** An HTTPS URL that gets one POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. */
+	/** An HTTPS URL that gets a POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. This call takes no `Idempotency-Key`, so sending it again is a new call: it is charged again and starts its own jobs. */
 	callback_url?: string;
 	/** The `Authorization` header of the POST to `callback_url`, such as `Bearer <your secret>`. The client sends it in the `Callback-Authorization` header, never in the URL. */
 	callback_authorization?: string;
@@ -3960,21 +17441,1458 @@ export interface XiaohongshuNoteOptions extends XiaohongshuNoteParts {
 
 /** The `data` of a `/v2/xiaohongshu/note` answer: each part you asked for under its key, null when it failed. */
 export interface XiaohongshuNoteData {
-	/** Note details: Title, text, English translation, posted and updated time, like, comment, save and share counts, topics, mentions, images or video and author. $0.0007. Default. */
+	/** Note details: Title, text, English translation, posted and updated time, like, comment, save and share counts, topics, mentions, images or video and author. $0.0001. Takes `note:raw`. Default. */
 	note?: XiaohongshuNote | null;
-	/** Comments: The note's first page of comments, about 10, each with its text, English translation, likes, time, pictures, author and first replies. A logged-out reader gets this first page only. $0.09675 per 10,000 distinct comments. With no count it reads 20 comments (about 6 s); a call answers up to 1,030 (about 289 s) and runs a larger count as a job. Default. */
+	/** Comments: The note's first page of comments, about 10, each with its text, English translation, likes, time, pictures, author and first replies. A logged-out reader gets this first page only. $0.0084 per 1,000 distinct comments, at least 5 a call. With no count it reads 20 comments (about 11 s); a call answers up to 952 (about 286 s) and runs a larger count as a job. Takes `comments:raw`. Default. */
 	comments?: Page<XiaohongshuComment> | null;
 }
 
 export type XiaohongshuNoteAnswer<O = {}> = SubjectAnswer<
 	XiaohongshuNoteResponse,
-	Answered<XiaohongshuNoteData, O, never>
+	Answered<XiaohongshuNoteData, O, XiaohongshuNoteRawPart>
 >;
 
 export type XiaohongshuNoteItemsOptions = Omit<
 	XiaohongshuNoteOptions,
 	'note' | 'cursor' | 'callback_url' | 'callback_authorization'
 >;
+
+export type DouyinCreatorResponse = {
+	/** Each part you asked for, under its name. */
+	data: {
+		/** Name, bio, avatar, followers, following, total likes, video count, verification and location. */
+		account?: DouyinCreator | null;
+		/** The latest videos and photo posts, newest first, with likes, comments, shares and saves. Douyin publishes no view count. The list ends where Douyin stops showing it to a logged-out visitor, about 14 days back for an account that posts many times a day and further back for others. */
+		posts?: {
+			/** The videos, newest first, each once. */
+			items: Array<DouyinPostVideo>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+	};
+	meta: V2Meta;
+	/** Present when a part failed. A failed part is not billed. A part that answered stored data in place of a failed live read is billed as a saved read and is not listed here: its `live_error` in `meta.parts` names the failure. */
+	errors?: Array<V2PartError>;
+	/** Present when a list’s count is past what one call answers. The list in `data` holds the items this call answered, and each job here reads the rest of its `part`. */
+	jobs?: Array<
+		V2Job & {
+			/** The list the job reads the rest of, as `include` names it. */
+			part: string;
+		}
+	>;
+};
+
+/** The parts of `/v2/douyin/creator` to read, each by its own option. */
+export interface DouyinCreatorParts {
+	/** Account details: Name, bio, avatar, followers, following, total likes, video count, verification and location. $0.0001. Takes `account:raw`. Default. `true` reads it. */
+	account?: boolean;
+	/** Videos: The latest videos and photo posts, newest first, with likes, comments, shares and saves. Douyin publishes no view count. The list ends where Douyin stops showing it to a logged-out visitor, about 14 days back for an account that posts many times a day and further back for others. $0.20 per 1,000 distinct videos, at least 5 a call. With no count it reads 20 videos (about 24 s); a call answers up to 504 (about 277 s) and runs a larger count as a job. Takes `posts_since` and `posts_until`. Takes `posts:raw`. Default. `true` reads its default count, and a number reads that many. */
+	posts?: boolean | number;
+}
+
+export type DouyinCreatorRawPart = 'account' | 'posts';
+
+export type DouyinCreatorListPart = 'posts';
+
+/** The options of `/v2/douyin/creator`: its parts, and how to read them. */
+export interface DouyinCreatorOptions extends DouyinCreatorParts {
+	/** The account's `sec_uid`, the id after /user/ in its profile link, such as `MS4wLjABAAAAqToDPmMuXPVGt7jNJTgewNGXmImMr0EgMwiN0VygLOQ`. A profile link, a handle and a numeric id read any public account too. */
+	sec_uid?: string;
+	/** A link instead of `sec_uid`, read the same way. */
+	url?: string;
+	/** A Douyin id (抖音号): the handle the account picked, in any case, or its numeric short id. A douyin.com/user/ link, a v.douyin.com share link, a sec_uid or a numeric user id also reads here. A number is read as a short id first, then as a user id. */
+	handle?: string;
+	/** A Douyin account's numeric user id, the `data.id` of an answer. */
+	user_id?: string;
+	/** `true`, or a list of parts, to read those parts as the platform sent them. Each one answers a plain JSON object. */
+	raw?: true | readonly DouyinCreatorRawPart[];
+	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
+	cached?: Cached | { readonly [K in 'account' | 'posts']?: Cached };
+	/** A comma list of files to save for the included parts: `profile_picture`, `thumbnail`, `image`, `video`. Each item links its saved files under `files`. Each saved file’s link stops working at the Unix time in its `e` parameter, so download the files you keep. Leave this parameter out to use the platform links instead. */
+	files?:
+		| 'profile_picture'
+		| 'thumbnail'
+		| 'image'
+		| 'video'
+		| ReadonlyArray<'profile_picture' | 'thumbnail' | 'image' | 'video'>;
+	/** The `next_cursor` of an earlier answer, with `include` naming that one list. */
+	cursor?: string;
+	/** Keep `posts` to items on or after this date: `2025-09-01` or an RFC3339 time with a zone. The read ends at the count or this date, whichever it reaches first. */
+	posts_since?: DateInput;
+	/** Keep `posts` to items on or before this date; `2025-09-30` covers that whole day in UTC. On a list that sends only an age label, such as "3 weeks ago", both dates read the newest date the label allows. */
+	posts_until?: DateInput;
+	/** An HTTPS URL that gets a POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. This call takes no `Idempotency-Key`, so sending it again is a new call: it is charged again and starts its own jobs. */
+	callback_url?: string;
+	/** The `Authorization` header of the POST to `callback_url`, such as `Bearer <your secret>`. The client sends it in the `Callback-Authorization` header, never in the URL. */
+	callback_authorization?: string;
+	/** The API's comma list of parts, such as `'account,posts:20'`, in place of the part options. Not together with them. */
+	include?: string;
+}
+
+/** The `data` of a `/v2/douyin/creator` answer: each part you asked for under its key, null when it failed. */
+export interface DouyinCreatorData {
+	/** Account details: Name, bio, avatar, followers, following, total likes, video count, verification and location. $0.0001. Takes `account:raw`. Default. */
+	account?: DouyinCreator | null;
+	/** Videos: The latest videos and photo posts, newest first, with likes, comments, shares and saves. Douyin publishes no view count. The list ends where Douyin stops showing it to a logged-out visitor, about 14 days back for an account that posts many times a day and further back for others. $0.20 per 1,000 distinct videos, at least 5 a call. With no count it reads 20 videos (about 24 s); a call answers up to 504 (about 277 s) and runs a larger count as a job. Takes `posts_since` and `posts_until`. Takes `posts:raw`. Default. */
+	posts?: Page<DouyinPostVideo> | null;
+}
+
+export type DouyinCreatorAnswer<O = {}> = SubjectAnswer<
+	DouyinCreatorResponse,
+	Answered<DouyinCreatorData, O, DouyinCreatorRawPart>
+>;
+
+export type DouyinCreatorItemsOptions = Omit<
+	DouyinCreatorOptions,
+	'account' | 'cursor' | 'callback_url' | 'callback_authorization'
+>;
+
+export type DouyinVideoResponse = {
+	/** Each part you asked for, under its name. */
+	data: {
+		/** Caption, likes, comments, shares, saves, hashtags, sound, length and author. Douyin publishes no view count. */
+		post?: DouyinPostVideo | null;
+		/** Its top-level comments in Douyin's order, each with its likes, reply count, author and region. */
+		comments?: {
+			/** The comments, each once. */
+			items: Array<DouyinComment>;
+			/** Send it as `cursor`, with `include` naming this list, to read on. */
+			next_cursor: string | null;
+			/** True only when `next_cursor` is set, so the list reads on from it. When the platform cut the list short, this is false and `meta.stopped` is `limit`. */
+			has_more: boolean;
+			/** Set when the list stopped because every source that reads it has used its pages for the day: when it can read on from `next_cursor`. */
+			resumes_at?: string | null;
+			/** The network's own count of the whole list as its first page states it, such as a TikTok video's comment total. Present only where the network states one. */
+			total?: number | null;
+		} | null;
+		/** The videos Douyin shows next to this one. */
+		related?: Array<DouyinPostVideo> | null;
+	};
+	meta: V2Meta;
+	/** Present when a part failed. A failed part is not billed. A part that answered stored data in place of a failed live read is billed as a saved read and is not listed here: its `live_error` in `meta.parts` names the failure. */
+	errors?: Array<V2PartError>;
+	/** Present when a list’s count is past what one call answers. The list in `data` holds the items this call answered, and each job here reads the rest of its `part`. */
+	jobs?: Array<
+		V2Job & {
+			/** The list the job reads the rest of, as `include` names it. */
+			part: string;
+		}
+	>;
+};
+
+/** The parts of `/v2/douyin/post` to read, each by its own option. */
+export interface DouyinVideoParts {
+	/** Video details: Caption, likes, comments, shares, saves, hashtags, sound, length and author. Douyin publishes no view count. $0.0001. Takes `post:raw`. Default. `true` reads it. */
+	post?: boolean;
+	/** Comments: Its top-level comments in Douyin's order, each with its likes, reply count, author and region. $0.0086 per 1,000 distinct comments, at least 5 a call. With no count it reads 20 comments (about 9 s); a call answers up to 627 (about 289 s) and runs a larger count as a job. Takes `comments:raw`. Default. `true` reads its default count, and a number reads that many. */
+	comments?: boolean | number;
+	/** Related videos: The videos Douyin shows next to this one. $0.00041. Takes `related:raw`. `true` reads it. */
+	related?: boolean;
+}
+
+export type DouyinVideoRawPart = 'post' | 'comments' | 'related';
+
+export type DouyinVideoListPart = 'comments';
+
+/** The options of `/v2/douyin/post`: its parts, and how to read them. */
+export interface DouyinVideoOptions extends DouyinVideoParts {
+	/** The video or photo post to read: its link, such as `https://www.douyin.com/video/7716890282016378127`, a /note/ link, any douyin.com link with `?modal_id=`, or a `v.douyin.com` share link, alone or in the text the app copies with it. Its numeric id reads here too. */
+	url?: string;
+	/** A numeric Douyin video id. A post link still reads here, and belongs in url. */
+	aweme_id?: string;
+	/** `true`, or a list of parts, to read those parts as the platform sent them. Each one answers a plain JSON object. */
+	raw?: true | readonly DouyinVideoRawPart[];
+	/** How old a saved read may be. `live` always reads live, `auto` (default) answers a read saved in the last 24 hours and reads live past that, `cache_only` answers saved reads only. Under `auto`, when the account part’s live read cannot finish, it answers the newest record we stored of any age, with that record’s `fetched_at`, the failure in `live_error` and our last store time in `stored_at`. It applies to every part, the AI profile too. A raw part answers the saved copy of what the network sent, under the same rule, and the email part keeps a find for 21 days under `auto`. `<part>@<cached>` in `include` sets one part apart, such as `posts@live`. */
+	cached?: Cached | { readonly [K in 'post' | 'comments' | 'related']?: Cached };
+	/** A comma list of files to save for the included parts: `thumbnail`, `image`, `video`. Each item links its saved files under `files`. Each saved file’s link stops working at the Unix time in its `e` parameter, so download the files you keep. Leave this parameter out to use the platform links instead. */
+	files?: 'thumbnail' | 'image' | 'video' | ReadonlyArray<'thumbnail' | 'image' | 'video'>;
+	/** The `next_cursor` of an earlier answer, with `include` naming that one list. */
+	cursor?: string;
+	/** An HTTPS URL that gets a POST when a crawl job this call started ends, with the job and its cost. It applies to each list whose rest runs as a job; a call that starts none ignores it. Send the POST’s Authorization in the `Callback-Authorization` header. This call takes no `Idempotency-Key`, so sending it again is a new call: it is charged again and starts its own jobs. */
+	callback_url?: string;
+	/** The `Authorization` header of the POST to `callback_url`, such as `Bearer <your secret>`. The client sends it in the `Callback-Authorization` header, never in the URL. */
+	callback_authorization?: string;
+	/** The API's comma list of parts, such as `'account,posts:20'`, in place of the part options. Not together with them. */
+	include?: string;
+}
+
+/** The `data` of a `/v2/douyin/post` answer: each part you asked for under its key, null when it failed. */
+export interface DouyinVideoData {
+	/** Video details: Caption, likes, comments, shares, saves, hashtags, sound, length and author. Douyin publishes no view count. $0.0001. Takes `post:raw`. Default. */
+	post?: DouyinPostVideo | null;
+	/** Comments: Its top-level comments in Douyin's order, each with its likes, reply count, author and region. $0.0086 per 1,000 distinct comments, at least 5 a call. With no count it reads 20 comments (about 9 s); a call answers up to 627 (about 289 s) and runs a larger count as a job. Takes `comments:raw`. Default. */
+	comments?: Page<DouyinComment> | null;
+	/** Related videos: The videos Douyin shows next to this one. $0.00041. Takes `related:raw`. */
+	related?: Array<DouyinPostVideo> | null;
+}
+
+export type DouyinVideoAnswer<O = {}> = SubjectAnswer<
+	DouyinVideoResponse,
+	Answered<DouyinVideoData, O, DouyinVideoRawPart>
+>;
+
+export type DouyinVideoItemsOptions = Omit<
+	DouyinVideoOptions,
+	'post' | 'related' | 'cursor' | 'callback_url' | 'callback_authorization'
+>;
+
+/** The `data` of a `/v2/search/google` answer: the results in rank order and what the engine said of the search. */
+export type SearchGoogleData = {
+	/** The words the engine searched. */
+	query: string | null;
+	/** The country the engine searched from, as 2 lower-case letters, or null when the page names none. */
+	country: string | null;
+	/** The language of the result page. */
+	language: string | null;
+	/** The result count the engine prints on its page, or null when it shows none. */
+	results_count: number | null;
+	/** Google's spelling fix: `did_you_mean` suggests `keyword`, and `showing_results_for` means Google searched `keyword` instead. Null when the page shows none. */
+	spell: {
+		/** The corrected words. */
+		keyword?: string;
+		/** Whether Google only suggests the fix or searched it. */
+		type?: 'did_you_mean' | 'showing_results_for';
+	} | null;
+	/** True when Google found nothing for the quoted words and searched again without the quotes, so the results may be loose matches. Null on a saved answer from before this field and on pages after the first. Bing and DuckDuckGo leave it out. */
+	quotes_dropped?: boolean | null;
+	/** The engine's own result page for this search. */
+	search_url: string | null;
+	/** The organic results in rank order, up to `items` of them. */
+	items: Array<{
+		/** The position across every page read, from 1. */
+		rank: number;
+		/** The title the engine shows. */
+		title: string;
+		/** The result's page, except when `url_resolved` is false: then it is Google's own redirect link. */
+		url: string;
+		/** The site, with `www.` left out. */
+		domain: string;
+		/** The engine's text under the title, or null. */
+		snippet: string | null;
+		/** The site path the page shows. */
+		breadcrumb: string;
+		/** The result page the row came from, from 1. */
+		page: number;
+		/** False when Google did not answer the result's link with its page in time. */
+		url_resolved: boolean;
+	}>;
+	/** The engine's suggested searches. */
+	related_searches: Array<string>;
+	/** Send it back as `cursor` with the same search for the results after these; null when they ended. */
+	next_cursor: string | null;
+	/** True exactly when `next_cursor` is set. */
+	has_more: boolean;
+};
+
+export type SearchGoogleResponse = {
+	data: {
+		/** The words the engine searched. */
+		query: string | null;
+		/** The country the engine searched from, as 2 lower-case letters, or null when the page names none. */
+		country: string | null;
+		/** The language of the result page. */
+		language: string | null;
+		/** The result count the engine prints on its page, or null when it shows none. */
+		results_count: number | null;
+		/** Google's spelling fix: `did_you_mean` suggests `keyword`, and `showing_results_for` means Google searched `keyword` instead. Null when the page shows none. */
+		spell: {
+			/** The corrected words. */
+			keyword?: string;
+			/** Whether Google only suggests the fix or searched it. */
+			type?: 'did_you_mean' | 'showing_results_for';
+		} | null;
+		/** True when Google found nothing for the quoted words and searched again without the quotes, so the results may be loose matches. Null on a saved answer from before this field and on pages after the first. Bing and DuckDuckGo leave it out. */
+		quotes_dropped?: boolean | null;
+		/** The engine's own result page for this search. */
+		search_url: string | null;
+		/** The organic results in rank order, up to `items` of them. */
+		items: Array<{
+			/** The position across every page read, from 1. */
+			rank: number;
+			/** The title the engine shows. */
+			title: string;
+			/** The result's page, except when `url_resolved` is false: then it is Google's own redirect link. */
+			url: string;
+			/** The site, with `www.` left out. */
+			domain: string;
+			/** The engine's text under the title, or null. */
+			snippet: string | null;
+			/** The site path the page shows. */
+			breadcrumb: string;
+			/** The result page the row came from, from 1. */
+			page: number;
+			/** False when Google did not answer the result's link with its page in time. */
+			url_resolved: boolean;
+		}>;
+		/** The engine's suggested searches. */
+		related_searches: Array<string>;
+		/** Send it back as `cursor` with the same search for the results after these; null when they ended. */
+		next_cursor: string | null;
+		/** True exactly when `next_cursor` is set. */
+		has_more: boolean;
+	};
+	meta: ApiMeta;
+};
+
+export type SearchGoogleAnswer = SubjectAnswer<SearchGoogleResponse, SearchGoogleData>;
+
+/** The options of `/v2/search/google`. */
+export interface SearchGoogleOptions {
+	/** How many organic results to return, such as `20`. `10`, the default, is one result page, more reads more pages, and each row names the `page` it came from. While more results exist the answer names `next_cursor` to read on. Google shows at most 30 results for a search, so `items` goes up to 30. */
+	items?: number;
+	/** The `next_cursor` of an earlier answer of this same search, sent with the same `q`, `country`, `language` and `time_range`, to read the results after it. */
+	cursor?: string;
+	/** The country Google ranks results for, as a 2-letter code such as `KR` for South Korea, sent to Google as `gl`. Left out, Google ranks for `region` when you send one, else for `US`. Google only: Bing ranks for the country the search leaves from, so send `region` to pick it, and each answer names it as `country`. */
+	country?:
+		| 'AR'
+		| 'AU'
+		| 'AT'
+		| 'BE'
+		| 'BR'
+		| 'CA'
+		| 'CL'
+		| 'CO'
+		| 'DK'
+		| 'EG'
+		| 'FI'
+		| 'FR'
+		| 'DE'
+		| 'GR'
+		| 'HK'
+		| 'IN'
+		| 'ID'
+		| 'IE'
+		| 'IT'
+		| 'JP'
+		| 'MY'
+		| 'MX'
+		| 'NL'
+		| 'NZ'
+		| 'NO'
+		| 'PH'
+		| 'PL'
+		| 'PT'
+		| 'SA'
+		| 'SG'
+		| 'ZA'
+		| 'KR'
+		| 'ES'
+		| 'SE'
+		| 'CH'
+		| 'TW'
+		| 'TH'
+		| 'TR'
+		| 'AE'
+		| 'GB'
+		| 'US'
+		| 'VN';
+	/** The language of the result page, such as `ko` for Korean, sent to Google as `hl` and to Bing as `setlang`. Defaults to `en`. */
+	language?:
+		| 'ar'
+		| 'zh'
+		| 'zh-tw'
+		| 'da'
+		| 'nl'
+		| 'en'
+		| 'fi'
+		| 'fr'
+		| 'de'
+		| 'el'
+		| 'hi'
+		| 'id'
+		| 'it'
+		| 'ja'
+		| 'ko'
+		| 'ms'
+		| 'no'
+		| 'pl'
+		| 'pt'
+		| 'ru'
+		| 'es'
+		| 'sv'
+		| 'th'
+		| 'tr'
+		| 'vi';
+	/** Read from an address in this country. Optional. A two-letter ISO 3166-1 code such as `US`, `GB` or `KR`, in any case. The call reads through a proxy address in that country, so it answers what a visitor there sees, such as a video shown only in some countries. Left out, the read leaves from any country. The price is the same. */
+	region?:
+		| 'AF'
+		| 'AX'
+		| 'AL'
+		| 'DZ'
+		| 'AS'
+		| 'AD'
+		| 'AO'
+		| 'AI'
+		| 'AQ'
+		| 'AG'
+		| 'AR'
+		| 'AM'
+		| 'AW'
+		| 'AU'
+		| 'AT'
+		| 'AZ'
+		| 'BS'
+		| 'BH'
+		| 'BD'
+		| 'BB'
+		| 'BY'
+		| 'BE'
+		| 'BZ'
+		| 'BJ'
+		| 'BM'
+		| 'BT'
+		| 'BO'
+		| 'BA'
+		| 'BW'
+		| 'BV'
+		| 'BR'
+		| 'IO'
+		| 'VG'
+		| 'BN'
+		| 'BG'
+		| 'BF'
+		| 'BI'
+		| 'KH'
+		| 'CM'
+		| 'CA'
+		| 'CV'
+		| 'BQ'
+		| 'KY'
+		| 'CF'
+		| 'TD'
+		| 'CL'
+		| 'CN'
+		| 'CX'
+		| 'CC'
+		| 'CO'
+		| 'KM'
+		| 'CG'
+		| 'CD'
+		| 'CK'
+		| 'CR'
+		| 'CI'
+		| 'HR'
+		| 'CU'
+		| 'CW'
+		| 'CY'
+		| 'CZ'
+		| 'DK'
+		| 'DJ'
+		| 'DM'
+		| 'DO'
+		| 'EC'
+		| 'EG'
+		| 'SV'
+		| 'GQ'
+		| 'ER'
+		| 'EE'
+		| 'SZ'
+		| 'ET'
+		| 'FK'
+		| 'FO'
+		| 'FJ'
+		| 'FI'
+		| 'FR'
+		| 'GF'
+		| 'PF'
+		| 'TF'
+		| 'GA'
+		| 'GM'
+		| 'GE'
+		| 'DE'
+		| 'GH'
+		| 'GI'
+		| 'GR'
+		| 'GL'
+		| 'GD'
+		| 'GP'
+		| 'GU'
+		| 'GT'
+		| 'GG'
+		| 'GN'
+		| 'GW'
+		| 'GY'
+		| 'HT'
+		| 'HM'
+		| 'HN'
+		| 'HK'
+		| 'HU'
+		| 'IS'
+		| 'IN'
+		| 'ID'
+		| 'IR'
+		| 'IQ'
+		| 'IE'
+		| 'IM'
+		| 'IL'
+		| 'IT'
+		| 'JM'
+		| 'JP'
+		| 'JE'
+		| 'JO'
+		| 'KZ'
+		| 'KE'
+		| 'KI'
+		| 'KW'
+		| 'KG'
+		| 'LA'
+		| 'LV'
+		| 'LB'
+		| 'LS'
+		| 'LR'
+		| 'LY'
+		| 'LI'
+		| 'LT'
+		| 'LU'
+		| 'MO'
+		| 'MG'
+		| 'MW'
+		| 'MY'
+		| 'MV'
+		| 'ML'
+		| 'MT'
+		| 'MH'
+		| 'MQ'
+		| 'MR'
+		| 'MU'
+		| 'YT'
+		| 'MX'
+		| 'FM'
+		| 'MD'
+		| 'MC'
+		| 'MN'
+		| 'ME'
+		| 'MS'
+		| 'MA'
+		| 'MZ'
+		| 'MM'
+		| 'NA'
+		| 'NR'
+		| 'NP'
+		| 'NL'
+		| 'NC'
+		| 'NZ'
+		| 'NI'
+		| 'NE'
+		| 'NG'
+		| 'NU'
+		| 'NF'
+		| 'KP'
+		| 'MK'
+		| 'MP'
+		| 'NO'
+		| 'OM'
+		| 'PK'
+		| 'PW'
+		| 'PS'
+		| 'PA'
+		| 'PG'
+		| 'PY'
+		| 'PE'
+		| 'PH'
+		| 'PN'
+		| 'PL'
+		| 'PT'
+		| 'PR'
+		| 'QA'
+		| 'RE'
+		| 'RO'
+		| 'RU'
+		| 'RW'
+		| 'WS'
+		| 'SM'
+		| 'ST'
+		| 'SA'
+		| 'SN'
+		| 'RS'
+		| 'SC'
+		| 'SL'
+		| 'SG'
+		| 'SX'
+		| 'SK'
+		| 'SI'
+		| 'SB'
+		| 'SO'
+		| 'ZA'
+		| 'GS'
+		| 'KR'
+		| 'SS'
+		| 'ES'
+		| 'LK'
+		| 'BL'
+		| 'SH'
+		| 'KN'
+		| 'LC'
+		| 'MF'
+		| 'PM'
+		| 'VC'
+		| 'SD'
+		| 'SR'
+		| 'SJ'
+		| 'SE'
+		| 'CH'
+		| 'SY'
+		| 'TW'
+		| 'TJ'
+		| 'TZ'
+		| 'TH'
+		| 'TL'
+		| 'TG'
+		| 'TK'
+		| 'TO'
+		| 'TT'
+		| 'TN'
+		| 'TR'
+		| 'TM'
+		| 'TC'
+		| 'TV'
+		| 'UM'
+		| 'VI'
+		| 'UG'
+		| 'UA'
+		| 'AE'
+		| 'GB'
+		| 'US'
+		| 'UY'
+		| 'UZ'
+		| 'VU'
+		| 'VA'
+		| 'VE'
+		| 'VN'
+		| 'WF'
+		| 'EH'
+		| 'YE'
+		| 'ZM'
+		| 'ZW';
+	/** Picks saved or live data, such as `live` for a fresh read from Google. `auto`, the default, answers with a saved answer of this same call from the last 24 hours and reads Google when there is none. `cache_only` answers saved data only, or 404 `not_cached` when nothing is saved. Every answer is saved, also one with links that still read `url_resolved: false`. */
+	cached?: 'auto' | 'cache_only' | 'live';
+	/** Only results from the past hour, day, week, month or year, sent as Google's `tbs=qdr:`. Omit it for results from any time. Google only; `/v2/search/bing` answers it with a 400. */
+	time_range?: 'hour' | 'day' | 'week' | 'month' | 'year';
+	/** Whether to resolve each result's Google redirect link to its real destination. Defaults to `false` on a `sync` call, so each organic item keeps Google's redirect link in `url`, which opens the same page, with `url_resolved: false`, while `domain`, `breadcrumb` and every other field stay. With `true` a depth-10 search answers in about 7 s, or about 27 s when Google paces its links, instead of about 2 s, and a link Google has not answered 26 s after the start keeps its redirect link. A `run=job` search resolves every link. Same price either way. To resolve only the results you keep, send their `url` values to `POST /v2/search/google/links` later, which bills each link it resolves. Google only; `/v2/search/bing` answers it with a 400. */
+	resolve_links?: boolean;
+	/** Resolve the Google redirect links of only the first this many organic results, such as `3`. The rest keep Google's redirect link in `url` with `url_resolved: false`, and `POST /v2/search/google/links` resolves any of them later. It turns `resolve_links` on, so sending it with `resolve_links=false` answers 400. A `run=job` search takes it too. The search bills its own price, the same as with `resolve_links=true`, and nothing per link, so following the first results never costs more than following every one. Google only; `/v2/search/bing` answers it with a 400. */
+	resolve_first?: number;
+	/** How long the search may spend resolving result links, in milliseconds after it starts, from 1 to 120000, such as `8000`. A link Google has not answered by then keeps Google's redirect link in `url` with `url_resolved: false`, and `POST /v2/search/google/links` resolves it later. Without it a `sync` search stops resolving links 26 s after the start, and a `run=job` search resolves links until the search ends at 120 s. It turns `resolve_links` on, so sending it with `resolve_links=false` answers 400. The search costs the same whatever the time. Google only; `/v2/search/bing` answers it with a 400. */
+	link_within_ms?: number;
+}
+
+/** The `data` of a `/v2/search/bing` answer: the results in rank order and what the engine said of the search. */
+export type SearchBingData = {
+	/** The words the engine searched. */
+	query: string | null;
+	/** The country the engine searched from, as 2 lower-case letters, or null when the page names none. */
+	country: string | null;
+	/** The language of the result page. */
+	language: string | null;
+	/** The result count the engine prints on its page, or null when it shows none. */
+	results_count: number | null;
+	/** Google's spelling fix: `did_you_mean` suggests `keyword`, and `showing_results_for` means Google searched `keyword` instead. Null when the page shows none. */
+	spell: {
+		/** The corrected words. */
+		keyword?: string;
+		/** Whether Google only suggests the fix or searched it. */
+		type?: 'did_you_mean' | 'showing_results_for';
+	} | null;
+	/** True when Google found nothing for the quoted words and searched again without the quotes, so the results may be loose matches. Null on a saved answer from before this field and on pages after the first. Bing and DuckDuckGo leave it out. */
+	quotes_dropped?: boolean | null;
+	/** The engine's own result page for this search. */
+	search_url: string | null;
+	/** The organic results in rank order, up to `items` of them. */
+	items: Array<{
+		/** The position across every page read, from 1. */
+		rank: number;
+		/** The title the engine shows. */
+		title: string;
+		/** The result's page, except when `url_resolved` is false: then it is Google's own redirect link. */
+		url: string;
+		/** The site, with `www.` left out. */
+		domain: string;
+		/** The engine's text under the title, or null. */
+		snippet: string | null;
+		/** The site path the page shows. */
+		breadcrumb: string;
+		/** The result page the row came from, from 1. */
+		page: number;
+		/** False when Google did not answer the result's link with its page in time. */
+		url_resolved: boolean;
+	}>;
+	/** The engine's suggested searches. */
+	related_searches: Array<string>;
+	/** Send it back as `cursor` with the same search for the results after these; null when they ended. */
+	next_cursor: string | null;
+	/** True exactly when `next_cursor` is set. */
+	has_more: boolean;
+};
+
+export type SearchBingResponse = {
+	data: {
+		/** The words the engine searched. */
+		query: string | null;
+		/** The country the engine searched from, as 2 lower-case letters, or null when the page names none. */
+		country: string | null;
+		/** The language of the result page. */
+		language: string | null;
+		/** The result count the engine prints on its page, or null when it shows none. */
+		results_count: number | null;
+		/** Google's spelling fix: `did_you_mean` suggests `keyword`, and `showing_results_for` means Google searched `keyword` instead. Null when the page shows none. */
+		spell: {
+			/** The corrected words. */
+			keyword?: string;
+			/** Whether Google only suggests the fix or searched it. */
+			type?: 'did_you_mean' | 'showing_results_for';
+		} | null;
+		/** True when Google found nothing for the quoted words and searched again without the quotes, so the results may be loose matches. Null on a saved answer from before this field and on pages after the first. Bing and DuckDuckGo leave it out. */
+		quotes_dropped?: boolean | null;
+		/** The engine's own result page for this search. */
+		search_url: string | null;
+		/** The organic results in rank order, up to `items` of them. */
+		items: Array<{
+			/** The position across every page read, from 1. */
+			rank: number;
+			/** The title the engine shows. */
+			title: string;
+			/** The result's page, except when `url_resolved` is false: then it is Google's own redirect link. */
+			url: string;
+			/** The site, with `www.` left out. */
+			domain: string;
+			/** The engine's text under the title, or null. */
+			snippet: string | null;
+			/** The site path the page shows. */
+			breadcrumb: string;
+			/** The result page the row came from, from 1. */
+			page: number;
+			/** False when Google did not answer the result's link with its page in time. */
+			url_resolved: boolean;
+		}>;
+		/** The engine's suggested searches. */
+		related_searches: Array<string>;
+		/** Send it back as `cursor` with the same search for the results after these; null when they ended. */
+		next_cursor: string | null;
+		/** True exactly when `next_cursor` is set. */
+		has_more: boolean;
+	};
+	meta: ApiMeta;
+};
+
+export type SearchBingAnswer = SubjectAnswer<SearchBingResponse, SearchBingData>;
+
+/** The options of `/v2/search/bing`. */
+export interface SearchBingOptions {
+	/** How many organic results to return, such as `20`. `10`, the default, is one result page, more reads more pages, and each row names the `page` it came from. While more results exist the answer names `next_cursor` to read on. */
+	items?: number;
+	/** The `next_cursor` of an earlier answer of this same search, sent with the same `q`, `country`, `language` and `time_range`, to read the results after it. */
+	cursor?: string;
+	/** The language of the result page, such as `ko` for Korean, sent to Google as `hl` and to Bing as `setlang`. Defaults to `en`. */
+	language?:
+		| 'ar'
+		| 'zh'
+		| 'zh-tw'
+		| 'da'
+		| 'nl'
+		| 'en'
+		| 'fi'
+		| 'fr'
+		| 'de'
+		| 'el'
+		| 'hi'
+		| 'id'
+		| 'it'
+		| 'ja'
+		| 'ko'
+		| 'ms'
+		| 'no'
+		| 'pl'
+		| 'pt'
+		| 'ru'
+		| 'es'
+		| 'sv'
+		| 'th'
+		| 'tr'
+		| 'vi';
+	/** Read from an address in this country. Optional. A two-letter ISO 3166-1 code such as `US`, `GB` or `KR`, in any case. The call reads through a proxy address in that country, so it answers what a visitor there sees, such as a video shown only in some countries. Left out, results can come from any country. Send US for US results. The price is the same. */
+	region?:
+		| 'AF'
+		| 'AX'
+		| 'AL'
+		| 'DZ'
+		| 'AS'
+		| 'AD'
+		| 'AO'
+		| 'AI'
+		| 'AQ'
+		| 'AG'
+		| 'AR'
+		| 'AM'
+		| 'AW'
+		| 'AU'
+		| 'AT'
+		| 'AZ'
+		| 'BS'
+		| 'BH'
+		| 'BD'
+		| 'BB'
+		| 'BY'
+		| 'BE'
+		| 'BZ'
+		| 'BJ'
+		| 'BM'
+		| 'BT'
+		| 'BO'
+		| 'BA'
+		| 'BW'
+		| 'BV'
+		| 'BR'
+		| 'IO'
+		| 'VG'
+		| 'BN'
+		| 'BG'
+		| 'BF'
+		| 'BI'
+		| 'KH'
+		| 'CM'
+		| 'CA'
+		| 'CV'
+		| 'BQ'
+		| 'KY'
+		| 'CF'
+		| 'TD'
+		| 'CL'
+		| 'CN'
+		| 'CX'
+		| 'CC'
+		| 'CO'
+		| 'KM'
+		| 'CG'
+		| 'CD'
+		| 'CK'
+		| 'CR'
+		| 'CI'
+		| 'HR'
+		| 'CU'
+		| 'CW'
+		| 'CY'
+		| 'CZ'
+		| 'DK'
+		| 'DJ'
+		| 'DM'
+		| 'DO'
+		| 'EC'
+		| 'EG'
+		| 'SV'
+		| 'GQ'
+		| 'ER'
+		| 'EE'
+		| 'SZ'
+		| 'ET'
+		| 'FK'
+		| 'FO'
+		| 'FJ'
+		| 'FI'
+		| 'FR'
+		| 'GF'
+		| 'PF'
+		| 'TF'
+		| 'GA'
+		| 'GM'
+		| 'GE'
+		| 'DE'
+		| 'GH'
+		| 'GI'
+		| 'GR'
+		| 'GL'
+		| 'GD'
+		| 'GP'
+		| 'GU'
+		| 'GT'
+		| 'GG'
+		| 'GN'
+		| 'GW'
+		| 'GY'
+		| 'HT'
+		| 'HM'
+		| 'HN'
+		| 'HK'
+		| 'HU'
+		| 'IS'
+		| 'IN'
+		| 'ID'
+		| 'IR'
+		| 'IQ'
+		| 'IE'
+		| 'IM'
+		| 'IL'
+		| 'IT'
+		| 'JM'
+		| 'JP'
+		| 'JE'
+		| 'JO'
+		| 'KZ'
+		| 'KE'
+		| 'KI'
+		| 'KW'
+		| 'KG'
+		| 'LA'
+		| 'LV'
+		| 'LB'
+		| 'LS'
+		| 'LR'
+		| 'LY'
+		| 'LI'
+		| 'LT'
+		| 'LU'
+		| 'MO'
+		| 'MG'
+		| 'MW'
+		| 'MY'
+		| 'MV'
+		| 'ML'
+		| 'MT'
+		| 'MH'
+		| 'MQ'
+		| 'MR'
+		| 'MU'
+		| 'YT'
+		| 'MX'
+		| 'FM'
+		| 'MD'
+		| 'MC'
+		| 'MN'
+		| 'ME'
+		| 'MS'
+		| 'MA'
+		| 'MZ'
+		| 'MM'
+		| 'NA'
+		| 'NR'
+		| 'NP'
+		| 'NL'
+		| 'NC'
+		| 'NZ'
+		| 'NI'
+		| 'NE'
+		| 'NG'
+		| 'NU'
+		| 'NF'
+		| 'KP'
+		| 'MK'
+		| 'MP'
+		| 'NO'
+		| 'OM'
+		| 'PK'
+		| 'PW'
+		| 'PS'
+		| 'PA'
+		| 'PG'
+		| 'PY'
+		| 'PE'
+		| 'PH'
+		| 'PN'
+		| 'PL'
+		| 'PT'
+		| 'PR'
+		| 'QA'
+		| 'RE'
+		| 'RO'
+		| 'RU'
+		| 'RW'
+		| 'WS'
+		| 'SM'
+		| 'ST'
+		| 'SA'
+		| 'SN'
+		| 'RS'
+		| 'SC'
+		| 'SL'
+		| 'SG'
+		| 'SX'
+		| 'SK'
+		| 'SI'
+		| 'SB'
+		| 'SO'
+		| 'ZA'
+		| 'GS'
+		| 'KR'
+		| 'SS'
+		| 'ES'
+		| 'LK'
+		| 'BL'
+		| 'SH'
+		| 'KN'
+		| 'LC'
+		| 'MF'
+		| 'PM'
+		| 'VC'
+		| 'SD'
+		| 'SR'
+		| 'SJ'
+		| 'SE'
+		| 'CH'
+		| 'SY'
+		| 'TW'
+		| 'TJ'
+		| 'TZ'
+		| 'TH'
+		| 'TL'
+		| 'TG'
+		| 'TK'
+		| 'TO'
+		| 'TT'
+		| 'TN'
+		| 'TR'
+		| 'TM'
+		| 'TC'
+		| 'TV'
+		| 'UM'
+		| 'VI'
+		| 'UG'
+		| 'UA'
+		| 'AE'
+		| 'GB'
+		| 'US'
+		| 'UY'
+		| 'UZ'
+		| 'VU'
+		| 'VA'
+		| 'VE'
+		| 'VN'
+		| 'WF'
+		| 'EH'
+		| 'YE'
+		| 'ZM'
+		| 'ZW';
+	/** Picks saved or live data, such as `live` for a fresh read from Bing. `auto`, the default, answers with a saved answer of this same call from the last 24 hours and reads Bing when there is none. `cache_only` answers saved data only, or 404 `not_cached` when nothing is saved. Every answer is saved, also one with links that still read `url_resolved: false`. */
+	cached?: 'auto' | 'cache_only' | 'live';
+}
+
+/** The `data` of a `/v2/search/duckduckgo` answer: the results in rank order and what the engine said of the search. */
+export type SearchDuckduckgoData = {
+	/** The words the engine searched. */
+	query: string | null;
+	/** The country the engine searched from, as 2 lower-case letters, or null when the page names none. */
+	country: string | null;
+	/** The language of the result page. */
+	language: string | null;
+	/** The result count the engine prints on its page, or null when it shows none. */
+	results_count: number | null;
+	/** Google's spelling fix: `did_you_mean` suggests `keyword`, and `showing_results_for` means Google searched `keyword` instead. Null when the page shows none. */
+	spell: {
+		/** The corrected words. */
+		keyword?: string;
+		/** Whether Google only suggests the fix or searched it. */
+		type?: 'did_you_mean' | 'showing_results_for';
+	} | null;
+	/** True when Google found nothing for the quoted words and searched again without the quotes, so the results may be loose matches. Null on a saved answer from before this field and on pages after the first. Bing and DuckDuckGo leave it out. */
+	quotes_dropped?: boolean | null;
+	/** The engine's own result page for this search. */
+	search_url: string | null;
+	/** The organic results in rank order, up to `items` of them. */
+	items: Array<{
+		/** The position across every page read, from 1. */
+		rank: number;
+		/** The title the engine shows. */
+		title: string;
+		/** The result's page, except when `url_resolved` is false: then it is Google's own redirect link. */
+		url: string;
+		/** The site, with `www.` left out. */
+		domain: string;
+		/** The engine's text under the title, or null. */
+		snippet: string | null;
+		/** The site path the page shows. */
+		breadcrumb: string;
+		/** The result page the row came from, from 1. */
+		page: number;
+		/** False when Google did not answer the result's link with its page in time. */
+		url_resolved: boolean;
+	}>;
+	/** The engine's suggested searches. */
+	related_searches: Array<string>;
+	/** Send it back as `cursor` with the same search for the results after these; null when they ended. */
+	next_cursor: string | null;
+	/** True exactly when `next_cursor` is set. */
+	has_more: boolean;
+};
+
+export type SearchDuckduckgoResponse = {
+	data: {
+		/** The words the engine searched. */
+		query: string | null;
+		/** The country the engine searched from, as 2 lower-case letters, or null when the page names none. */
+		country: string | null;
+		/** The language of the result page. */
+		language: string | null;
+		/** The result count the engine prints on its page, or null when it shows none. */
+		results_count: number | null;
+		/** Google's spelling fix: `did_you_mean` suggests `keyword`, and `showing_results_for` means Google searched `keyword` instead. Null when the page shows none. */
+		spell: {
+			/** The corrected words. */
+			keyword?: string;
+			/** Whether Google only suggests the fix or searched it. */
+			type?: 'did_you_mean' | 'showing_results_for';
+		} | null;
+		/** True when Google found nothing for the quoted words and searched again without the quotes, so the results may be loose matches. Null on a saved answer from before this field and on pages after the first. Bing and DuckDuckGo leave it out. */
+		quotes_dropped?: boolean | null;
+		/** The engine's own result page for this search. */
+		search_url: string | null;
+		/** The organic results in rank order, up to `items` of them. */
+		items: Array<{
+			/** The position across every page read, from 1. */
+			rank: number;
+			/** The title the engine shows. */
+			title: string;
+			/** The result's page, except when `url_resolved` is false: then it is Google's own redirect link. */
+			url: string;
+			/** The site, with `www.` left out. */
+			domain: string;
+			/** The engine's text under the title, or null. */
+			snippet: string | null;
+			/** The site path the page shows. */
+			breadcrumb: string;
+			/** The result page the row came from, from 1. */
+			page: number;
+			/** False when Google did not answer the result's link with its page in time. */
+			url_resolved: boolean;
+		}>;
+		/** The engine's suggested searches. */
+		related_searches: Array<string>;
+		/** Send it back as `cursor` with the same search for the results after these; null when they ended. */
+		next_cursor: string | null;
+		/** True exactly when `next_cursor` is set. */
+		has_more: boolean;
+	};
+	meta: ApiMeta;
+};
+
+export type SearchDuckduckgoAnswer = SubjectAnswer<SearchDuckduckgoResponse, SearchDuckduckgoData>;
+
+/** The options of `/v2/search/duckduckgo`. */
+export interface SearchDuckduckgoOptions {
+	/** How many results to return on the first page. */
+	items?: number;
+	/** DuckDuckGo’s own result region, such as `us-en` or `kr-kr`, which ranks the results; `region` picks the country the search leaves from. Omit it to search all regions. */
+	kl?:
+		| 'ar-es'
+		| 'at-de'
+		| 'au-en'
+		| 'be-nl'
+		| 'be-fr'
+		| 'bg-bg'
+		| 'br-pt'
+		| 'ca-en'
+		| 'ca-fr'
+		| 'ch-fr'
+		| 'ch-de'
+		| 'cl-es'
+		| 'cn-zh'
+		| 'co-es'
+		| 'cz-cs'
+		| 'de-de'
+		| 'dk-da'
+		| 'ee-et'
+		| 'es-ca'
+		| 'es-es'
+		| 'fi-fi'
+		| 'fr-fr'
+		| 'uk-en'
+		| 'gr-el'
+		| 'hk-tzh'
+		| 'hr-hr'
+		| 'hu-hu'
+		| 'id-en'
+		| 'ie-en'
+		| 'il-en'
+		| 'in-en'
+		| 'is-is'
+		| 'it-it'
+		| 'jp-jp'
+		| 'kr-kr'
+		| 'lt-lt'
+		| 'lv-lv'
+		| 'mx-es'
+		| 'my-en'
+		| 'nl-nl'
+		| 'no-no'
+		| 'nz-en'
+		| 'pe-es'
+		| 'ph-en'
+		| 'pk-en'
+		| 'pl-pl'
+		| 'pt-pt'
+		| 'ro-ro'
+		| 'ru-ru'
+		| 'se-sv'
+		| 'sg-en'
+		| 'sl-sl'
+		| 'sk-sk'
+		| 'th-en'
+		| 'tr-tr'
+		| 'tw-tzh'
+		| 'ua-uk'
+		| 'us-en'
+		| 'us-es'
+		| 'vn-en'
+		| 'za-en'
+		| 'xa-ar'
+		| 'ct-ca';
+	/** Read from an address in this country. Optional. A two-letter ISO 3166-1 code such as `US`, `GB` or `KR`, in any case. The call reads through a proxy address in that country, so it answers what a visitor there sees, such as a video shown only in some countries. Left out, the read leaves from any country. The price is the same. */
+	region?:
+		| 'AF'
+		| 'AX'
+		| 'AL'
+		| 'DZ'
+		| 'AS'
+		| 'AD'
+		| 'AO'
+		| 'AI'
+		| 'AQ'
+		| 'AG'
+		| 'AR'
+		| 'AM'
+		| 'AW'
+		| 'AU'
+		| 'AT'
+		| 'AZ'
+		| 'BS'
+		| 'BH'
+		| 'BD'
+		| 'BB'
+		| 'BY'
+		| 'BE'
+		| 'BZ'
+		| 'BJ'
+		| 'BM'
+		| 'BT'
+		| 'BO'
+		| 'BA'
+		| 'BW'
+		| 'BV'
+		| 'BR'
+		| 'IO'
+		| 'VG'
+		| 'BN'
+		| 'BG'
+		| 'BF'
+		| 'BI'
+		| 'KH'
+		| 'CM'
+		| 'CA'
+		| 'CV'
+		| 'BQ'
+		| 'KY'
+		| 'CF'
+		| 'TD'
+		| 'CL'
+		| 'CN'
+		| 'CX'
+		| 'CC'
+		| 'CO'
+		| 'KM'
+		| 'CG'
+		| 'CD'
+		| 'CK'
+		| 'CR'
+		| 'CI'
+		| 'HR'
+		| 'CU'
+		| 'CW'
+		| 'CY'
+		| 'CZ'
+		| 'DK'
+		| 'DJ'
+		| 'DM'
+		| 'DO'
+		| 'EC'
+		| 'EG'
+		| 'SV'
+		| 'GQ'
+		| 'ER'
+		| 'EE'
+		| 'SZ'
+		| 'ET'
+		| 'FK'
+		| 'FO'
+		| 'FJ'
+		| 'FI'
+		| 'FR'
+		| 'GF'
+		| 'PF'
+		| 'TF'
+		| 'GA'
+		| 'GM'
+		| 'GE'
+		| 'DE'
+		| 'GH'
+		| 'GI'
+		| 'GR'
+		| 'GL'
+		| 'GD'
+		| 'GP'
+		| 'GU'
+		| 'GT'
+		| 'GG'
+		| 'GN'
+		| 'GW'
+		| 'GY'
+		| 'HT'
+		| 'HM'
+		| 'HN'
+		| 'HK'
+		| 'HU'
+		| 'IS'
+		| 'IN'
+		| 'ID'
+		| 'IR'
+		| 'IQ'
+		| 'IE'
+		| 'IM'
+		| 'IL'
+		| 'IT'
+		| 'JM'
+		| 'JP'
+		| 'JE'
+		| 'JO'
+		| 'KZ'
+		| 'KE'
+		| 'KI'
+		| 'KW'
+		| 'KG'
+		| 'LA'
+		| 'LV'
+		| 'LB'
+		| 'LS'
+		| 'LR'
+		| 'LY'
+		| 'LI'
+		| 'LT'
+		| 'LU'
+		| 'MO'
+		| 'MG'
+		| 'MW'
+		| 'MY'
+		| 'MV'
+		| 'ML'
+		| 'MT'
+		| 'MH'
+		| 'MQ'
+		| 'MR'
+		| 'MU'
+		| 'YT'
+		| 'MX'
+		| 'FM'
+		| 'MD'
+		| 'MC'
+		| 'MN'
+		| 'ME'
+		| 'MS'
+		| 'MA'
+		| 'MZ'
+		| 'MM'
+		| 'NA'
+		| 'NR'
+		| 'NP'
+		| 'NL'
+		| 'NC'
+		| 'NZ'
+		| 'NI'
+		| 'NE'
+		| 'NG'
+		| 'NU'
+		| 'NF'
+		| 'KP'
+		| 'MK'
+		| 'MP'
+		| 'NO'
+		| 'OM'
+		| 'PK'
+		| 'PW'
+		| 'PS'
+		| 'PA'
+		| 'PG'
+		| 'PY'
+		| 'PE'
+		| 'PH'
+		| 'PN'
+		| 'PL'
+		| 'PT'
+		| 'PR'
+		| 'QA'
+		| 'RE'
+		| 'RO'
+		| 'RU'
+		| 'RW'
+		| 'WS'
+		| 'SM'
+		| 'ST'
+		| 'SA'
+		| 'SN'
+		| 'RS'
+		| 'SC'
+		| 'SL'
+		| 'SG'
+		| 'SX'
+		| 'SK'
+		| 'SI'
+		| 'SB'
+		| 'SO'
+		| 'ZA'
+		| 'GS'
+		| 'KR'
+		| 'SS'
+		| 'ES'
+		| 'LK'
+		| 'BL'
+		| 'SH'
+		| 'KN'
+		| 'LC'
+		| 'MF'
+		| 'PM'
+		| 'VC'
+		| 'SD'
+		| 'SR'
+		| 'SJ'
+		| 'SE'
+		| 'CH'
+		| 'SY'
+		| 'TW'
+		| 'TJ'
+		| 'TZ'
+		| 'TH'
+		| 'TL'
+		| 'TG'
+		| 'TK'
+		| 'TO'
+		| 'TT'
+		| 'TN'
+		| 'TR'
+		| 'TM'
+		| 'TC'
+		| 'TV'
+		| 'UM'
+		| 'VI'
+		| 'UG'
+		| 'UA'
+		| 'AE'
+		| 'GB'
+		| 'US'
+		| 'UY'
+		| 'UZ'
+		| 'VU'
+		| 'VA'
+		| 'VE'
+		| 'VN'
+		| 'WF'
+		| 'EH'
+		| 'YE'
+		| 'ZM'
+		| 'ZW';
+	/** Only results from the past day, week, month or year, sent as DuckDuckGo’s `df`. Omit it for results from any time. */
+	time_range?: 'day' | 'week' | 'month' | 'year';
+}
 
 /** Each v2 subject by namespace and method: its path, subject fields, parts in their order, other options and default parts. */
 export const SUBJECTS = {
@@ -3991,10 +18909,26 @@ export const SUBJECTS = {
 				{ key: 'ai' },
 				{ key: 'similar', raw: true, cached: true },
 				{ key: 'tagged', paged: true, raw: true, cached: true },
-				{ key: 'highlights', raw: true, cached: true },
+				{ key: 'highlights', raw: true, cached: true, opens: true },
+				{ key: 'stories', raw: true, cached: true },
 				{ key: 'about', raw: true, cached: true },
 			],
-			options: ['cached', 'files', 'cursor', 'posts_since', 'posts_until', 'posts_speed', 'callback_url'],
+			options: [
+				'cached',
+				'files',
+				'cursor',
+				'account_ig_id',
+				'posts_since',
+				'posts_until',
+				'posts_speed',
+				'posts_min_likes',
+				'posts_max_likes',
+				'posts_exclude_pinned',
+				'posts_stop_at_id',
+				'followers_query',
+				'following_query',
+				'callback_url',
+			],
 			defaults: ['account', 'posts'],
 			headers: { callback_authorization: 'Callback-Authorization' },
 		},
@@ -4002,9 +18936,10 @@ export const SUBJECTS = {
 			path: '/v2/instagram/post',
 			fields: ['url', 'shortcode', 'media_id'],
 			parts: [
-				{ key: 'post', cached: true },
+				{ key: 'post', raw: true, cached: true },
 				{ key: 'comments', paged: true, raw: true, cached: true },
 				{ key: 'likers', raw: true, cached: true },
+				{ key: 'shares', cached: true },
 				{ key: 'views' },
 			],
 			options: ['cached', 'files', 'cursor', 'comments_since', 'comments_until', 'callback_url'],
@@ -4017,14 +18952,35 @@ export const SUBJECTS = {
 			path: '/v2/tiktok/creator',
 			fields: ['handle', 'url', 'sec_uid', 'user_id'],
 			parts: [
-				{ key: 'account', cached: true },
+				{ key: 'account', raw: true, cached: true },
 				{ key: 'posts', paged: true, raw: true, cached: true },
 				{ key: 'followers', paged: true, raw: true, cached: true },
 				{ key: 'following', paged: true, raw: true, cached: true },
 				{ key: 'email', cached: true, settings: ['fast', 'thorough'] },
 				{ key: 'playlists', raw: true, cached: true },
+				{ key: 'reposts', paged: true, raw: true, cached: true },
+				{ key: 'stories', paged: true, raw: true, cached: true },
+				{ key: 'mentions', paged: true, raw: true, cached: true },
+				{ key: 'stats', cached: true },
+				{ key: 'live', raw: true, cached: true },
+				{ key: 'collections', paged: true, raw: true, cached: true },
+				{ key: 'liked', paged: true, raw: true, cached: true },
+				{ key: 'transcripts', cached: true },
 			],
-			options: ['cached', 'files', 'cursor', 'posts_since', 'posts_until', 'callback_url'],
+			options: [
+				'cached',
+				'files',
+				'cursor',
+				'posts_since',
+				'posts_until',
+				'posts_sort',
+				'posts_min_likes',
+				'posts_max_likes',
+				'posts_exclude_pinned',
+				'mentions_since',
+				'mentions_until',
+				'callback_url',
+			],
 			defaults: ['account', 'posts'],
 			headers: { callback_authorization: 'Callback-Authorization' },
 		},
@@ -4032,12 +18988,12 @@ export const SUBJECTS = {
 			path: '/v2/tiktok/post',
 			fields: ['url', 'video_id'],
 			parts: [
-				{ key: 'post', cached: true },
+				{ key: 'post', raw: true, cached: true },
 				{ key: 'comments', paged: true, raw: true, cached: true },
-				{ key: 'transcript', cached: true },
+				{ key: 'transcript', raw: true, cached: true },
 				{ key: 'related', raw: true, cached: true },
 			],
-			options: ['cached', 'files', 'cursor', 'callback_url'],
+			options: ['cached', 'files', 'region', 'cursor', 'comments_replies', 'transcript_language', 'callback_url'],
 			defaults: ['post', 'comments'],
 			headers: { callback_authorization: 'Callback-Authorization' },
 		},
@@ -4052,9 +19008,47 @@ export const SUBJECTS = {
 				{ key: 'shorts', paged: true, raw: true, cached: true },
 				{ key: 'lives', paged: true, raw: true, cached: true },
 				{ key: 'email', cached: true, settings: ['fast', 'thorough'] },
+				{ key: 'stats', cached: true },
 				{ key: 'playlists', paged: true, raw: true, cached: true },
+				{ key: 'podcasts', paged: true, raw: true, cached: true },
+				{ key: 'releases', paged: true, raw: true, cached: true },
+				{ key: 'courses', paged: true, raw: true, cached: true },
+				{ key: 'featured_channels', paged: true, raw: true, cached: true },
+				{ key: 'community_posts', paged: true, raw: true, cached: true },
+				{ key: 'store', paged: true, raw: true, cached: true },
 			],
-			options: ['cached', 'files', 'region', 'cursor', 'posts_since', 'callback_url'],
+			options: [
+				'cached',
+				'files',
+				'region',
+				'cursor',
+				'account_language',
+				'posts_since',
+				'posts_until',
+				'posts_sort',
+				'posts_stop_at_id',
+				'posts_include_extras',
+				'posts_paid_only',
+				'posts_language',
+				'shorts_since',
+				'shorts_until',
+				'shorts_sort',
+				'shorts_stop_at_id',
+				'shorts_include_extras',
+				'shorts_paid_only',
+				'shorts_language',
+				'lives_since',
+				'lives_until',
+				'lives_sort',
+				'lives_stop_at_id',
+				'lives_include_extras',
+				'lives_paid_only',
+				'lives_language',
+				'playlists_sort',
+				'community_posts_since',
+				'community_posts_until',
+				'callback_url',
+			],
 			defaults: ['account', 'posts'],
 			headers: { callback_authorization: 'Callback-Authorization' },
 		},
@@ -4064,10 +19058,31 @@ export const SUBJECTS = {
 			parts: [
 				{ key: 'post', raw: true, cached: true },
 				{ key: 'comments', paged: true, raw: true, cached: true },
+				{ key: 'related', paged: true, raw: true, cached: true },
+				{ key: 'live_chat', paged: true, raw: true, cached: true },
 				{ key: 'transcript', raw: true, cached: true },
+				{ key: 'subtitles', raw: true, cached: true },
 				{ key: 'sponsors', raw: true, cached: true },
 			],
-			options: ['cached', 'files', 'region', 'cursor', 'callback_url'],
+			options: [
+				'cached',
+				'files',
+				'video_height',
+				'region',
+				'cursor',
+				'post_language',
+				'comments_since',
+				'comments_until',
+				'comments_replies',
+				'comments_order',
+				'comments_query',
+				'transcript_language',
+				'transcript_word_times',
+				'subtitles_language',
+				'subtitles_format',
+				'sponsors_language',
+				'callback_url',
+			],
 			defaults: ['post', 'comments'],
 			headers: { callback_authorization: 'Callback-Authorization' },
 		},
@@ -4079,24 +19094,100 @@ export const SUBJECTS = {
 			parts: [
 				{ key: 'advertiser', cached: true },
 				{ key: 'ads', paged: true, raw: true, cached: true },
+				{ key: 'about', raw: true, cached: true },
+				{ key: 'targeting', raw: true, cached: true },
+				{ key: 'ads_count', raw: true, cached: true },
+				{ key: 'email', cached: true, settings: ['fast', 'thorough'] },
 			],
-			options: ['cached', 'cursor', 'callback_url'],
+			options: [
+				'cached',
+				'cursor',
+				'ads_since',
+				'ads_until',
+				'ads_country',
+				'ads_status',
+				'ads_media_type',
+				'ads_sort_by',
+				'ads_ad_category',
+				'ads_platforms',
+				'ads_languages',
+				'ads_payer',
+				'ads_regions',
+				'ads_audience_sizes',
+				'ads_query',
+				'ads_exclude_ids',
+				'about_country',
+				'targeting_period_days',
+				'ads_count_query',
+				'ads_count_country',
+				'ads_count_status',
+				'ads_count_media_type',
+				'ads_count_ad_category',
+				'ads_count_platforms',
+				'ads_count_languages',
+				'ads_count_payer',
+				'ads_count_regions',
+				'ads_count_audience_sizes',
+				'callback_url',
+			],
 			defaults: ['advertiser', 'ads'],
 			headers: { callback_authorization: 'Callback-Authorization' },
 		},
 		ad: {
 			path: '/v2/meta_ads/ad',
 			fields: ['id', 'url', 'ad_archive_id'],
-			parts: [{ key: 'ad', cached: true }],
-			options: ['cached'],
+			parts: [
+				{ key: 'ad', raw: true, cached: true },
+				{ key: 'audience', raw: true, cached: true },
+				{ key: 'products', cached: true },
+				{ key: 'versions', paged: true, raw: true, cached: true },
+			],
+			options: ['cached', 'cursor', 'versions_status', 'callback_url'],
 			defaults: ['ad'],
+			headers: { callback_authorization: 'Callback-Authorization' },
+		},
+	},
+	tiktokShop: {
+		product: {
+			path: '/v2/tiktok_shop/product',
+			fields: ['product_id', 'url'],
+			parts: [
+				{ key: 'product', cached: true },
+				{ key: 'videos', paged: true, cached: true },
+				{ key: 'creators', paged: true, cached: true },
+			],
+			options: ['cached', 'files', 'region', 'cursor'],
+			defaults: ['product', 'videos'],
+		},
+		shop: {
+			path: '/v2/tiktok_shop/shop',
+			fields: ['seller_id', 'url'],
+			parts: [
+				{ key: 'shop' },
+				{ key: 'products', paged: true },
+				{ key: 'creators', paged: true },
+				{ key: 'videos', paged: true },
+			],
+			options: ['files', 'region', 'cursor'],
+			defaults: ['shop', 'products'],
+		},
+		creator: {
+			path: '/v2/tiktok_shop/creator',
+			fields: ['handle', 'url', 'uid'],
+			parts: [
+				{ key: 'creator' },
+				{ key: 'videos', paged: true },
+				{ key: 'email', cached: true, settings: ['fast', 'thorough'] },
+			],
+			options: ['files', 'cursor'],
+			defaults: ['creator', 'videos'],
 		},
 	},
 	linkedin: {
 		person: {
 			path: '/v2/linkedin/person',
 			fields: ['handle', 'url'],
-			parts: [{ key: 'profile', cached: true }],
+			parts: [{ key: 'profile', raw: true, cached: true }],
 			options: ['cached'],
 			defaults: ['profile'],
 		},
@@ -4104,14 +19195,35 @@ export const SUBJECTS = {
 			path: '/v2/linkedin/company',
 			fields: ['handle', 'url'],
 			parts: [
-				{ key: 'account', cached: true },
-				{ key: 'posts', cached: true },
-				{ key: 'jobs', paged: true, cached: true },
-				{ key: 'job_count', cached: true },
-				{ key: 'ads', paged: true, cached: true },
+				{ key: 'account', raw: true, cached: true },
+				{ key: 'posts', raw: true, cached: true },
+				{ key: 'jobs', paged: true, raw: true, cached: true },
+				{ key: 'job_count', raw: true, cached: true },
+				{ key: 'ads', paged: true, raw: true, cached: true },
 				{ key: 'people', paged: true, cached: true },
 			],
-			options: ['cached', 'cursor', 'callback_url'],
+			options: [
+				'cached',
+				'cursor',
+				'jobs_since',
+				'jobs_until',
+				'jobs_date_posted',
+				'jobs_experience_level',
+				'jobs_job_type',
+				'jobs_easy_apply',
+				'jobs_sort_by',
+				'ads_since',
+				'ads_until',
+				'ads_keyword',
+				'ads_payer',
+				'ads_countries',
+				'ads_impressions_min',
+				'ads_impressions_max',
+				'ads_targeting_includes',
+				'ads_targeting_excludes',
+				'ads_sort',
+				'callback_url',
+			],
 			defaults: ['account', 'posts'],
 			headers: { callback_authorization: 'Callback-Authorization' },
 		},
@@ -4119,8 +19231,8 @@ export const SUBJECTS = {
 			path: '/v2/linkedin/post',
 			fields: ['url', 'id'],
 			parts: [
-				{ key: 'post', cached: true },
-				{ key: 'author', cached: true },
+				{ key: 'post', raw: true, cached: true },
+				{ key: 'author', raw: true, cached: true },
 			],
 			options: ['cached'],
 			defaults: ['post'],
@@ -4128,16 +19240,160 @@ export const SUBJECTS = {
 		job: {
 			path: '/v2/linkedin/job',
 			fields: ['id', 'url'],
-			parts: [{ key: 'job', cached: true }],
+			parts: [{ key: 'job', raw: true, cached: true }],
 			options: ['cached'],
 			defaults: ['job'],
+		},
+	},
+	facebook: {
+		page: {
+			path: '/v2/facebook/page',
+			fields: ['handle', 'url', 'page_id'],
+			parts: [
+				{ key: 'page', raw: true, cached: true },
+				{ key: 'posts', paged: true, raw: true, cached: true },
+				{ key: 'reels', paged: true, raw: true, cached: true },
+				{ key: 'photos', paged: true, raw: true, cached: true },
+				{ key: 'events', paged: true, raw: true, cached: true },
+				{ key: 'videos', paged: true, raw: true, cached: true },
+				{ key: 'albums', paged: true, raw: true, cached: true },
+				{ key: 'tagged_photos', paged: true, raw: true, cached: true },
+				{ key: 'about', raw: true, cached: true },
+				{ key: 'followers', paged: true, raw: true, cached: true },
+				{ key: 'following', paged: true, raw: true, cached: true },
+				{ key: 'email', cached: true, settings: ['fast', 'thorough'] },
+			],
+			options: [
+				'cached',
+				'files',
+				'cursor',
+				'posts_since',
+				'posts_until',
+				'reels_since',
+				'reels_until',
+				'events_since',
+				'events_until',
+				'videos_since',
+				'videos_until',
+				'callback_url',
+			],
+			defaults: ['page', 'posts'],
+			headers: { callback_authorization: 'Callback-Authorization' },
+		},
+		post: {
+			path: '/v2/facebook/post',
+			fields: ['url', 'post_id'],
+			parts: [
+				{ key: 'post', raw: true, cached: true },
+				{ key: 'comments', paged: true, raw: true, cached: true },
+				{ key: 'transcript', raw: true, cached: true },
+				{ key: 'author', raw: true, cached: true },
+				{ key: 'reactions', raw: true, cached: true },
+				{ key: 'shares', raw: true, cached: true },
+			],
+			options: [
+				'cached',
+				'files',
+				'cursor',
+				'comments_since',
+				'comments_until',
+				'comments_replies',
+				'comments_sort',
+				'reactions_reaction',
+				'callback_url',
+			],
+			defaults: ['post', 'comments'],
+			headers: { callback_authorization: 'Callback-Authorization' },
+		},
+	},
+	threads: {
+		creator: {
+			path: '/v2/threads/creator',
+			fields: ['handle', 'url', 'user_id'],
+			parts: [
+				{ key: 'account', raw: true, cached: true },
+				{ key: 'posts', paged: true, raw: true, cached: true },
+				{ key: 'replies', paged: true, raw: true, cached: true },
+				{ key: 'reposts', paged: true, raw: true, cached: true },
+				{ key: 'media', paged: true, raw: true, cached: true },
+				{ key: 'email', cached: true, settings: ['fast', 'thorough'] },
+				{ key: 'about', cached: true },
+			],
+			options: [
+				'cached',
+				'cursor',
+				'posts_since',
+				'posts_until',
+				'replies_since',
+				'replies_until',
+				'media_since',
+				'media_until',
+				'callback_url',
+			],
+			defaults: ['account', 'posts'],
+			headers: { callback_authorization: 'Callback-Authorization' },
+		},
+		post: {
+			path: '/v2/threads/post',
+			fields: ['post_id', 'url'],
+			parts: [
+				{ key: 'post', raw: true, cached: true },
+				{ key: 'views', cached: true },
+				{ key: 'comments', paged: true, raw: true, cached: true },
+				{ key: 'thread', raw: true, cached: true },
+				{ key: 'parents', raw: true, cached: true },
+			],
+			options: ['cached', 'cursor', 'comments_order', 'callback_url'],
+			defaults: ['post', 'views', 'comments'],
+			headers: { callback_authorization: 'Callback-Authorization' },
+		},
+	},
+	x: {
+		creator: {
+			path: '/v2/x/creator',
+			fields: ['handle', 'url', 'user_id'],
+			parts: [
+				{ key: 'account', raw: true, cached: true },
+				{ key: 'posts', paged: true, raw: true, cached: true },
+				{ key: 'top_posts', paged: true, raw: true, cached: true },
+				{ key: 'highlights', paged: true, raw: true, cached: true },
+				{ key: 'similar', paged: true, raw: true, cached: true },
+			],
+			options: [
+				'cached',
+				'cursor',
+				'posts_since',
+				'posts_until',
+				'posts_media',
+				'posts_exclude_reposts',
+				'posts_exclude_pinned',
+				'posts_since_id',
+				'callback_url',
+			],
+			defaults: ['account', 'posts'],
+			headers: { callback_authorization: 'Callback-Authorization' },
+		},
+		post: {
+			path: '/v2/x/post',
+			fields: ['tweet_id', 'url'],
+			parts: [
+				{ key: 'post', raw: true, cached: true },
+				{ key: 'comments', paged: true, raw: true, cached: true },
+				{ key: 'thread', raw: true, cached: true },
+				{ key: 'author', raw: true, cached: true },
+				{ key: 'transcript', raw: true, cached: true },
+				{ key: 'edits', raw: true, cached: true },
+			],
+			options: ['cached', 'cursor', 'transcript_language', 'callback_url'],
+			defaults: ['post', 'comments'],
+			headers: { callback_authorization: 'Callback-Authorization' },
 		},
 	},
 	xiaohongshu: {
 		creator: {
 			path: '/v2/xiaohongshu/creator',
 			fields: ['user_id', 'url', 'handle'],
-			parts: [{ key: 'account', cached: true }],
+			parts: [{ key: 'account', raw: true, cached: true }],
 			options: ['cached'],
 			defaults: ['account'],
 		},
@@ -4145,11 +19401,36 @@ export const SUBJECTS = {
 			path: '/v2/xiaohongshu/note',
 			fields: ['note_id', 'url'],
 			parts: [
-				{ key: 'note', cached: true },
-				{ key: 'comments', paged: true, cached: true },
+				{ key: 'note', raw: true, cached: true },
+				{ key: 'comments', paged: true, raw: true, cached: true },
 			],
 			options: ['cached', 'cursor', 'callback_url'],
 			defaults: ['note', 'comments'],
+			headers: { callback_authorization: 'Callback-Authorization' },
+		},
+	},
+	douyin: {
+		creator: {
+			path: '/v2/douyin/creator',
+			fields: ['sec_uid', 'url', 'handle', 'user_id'],
+			parts: [
+				{ key: 'account', raw: true, cached: true },
+				{ key: 'posts', paged: true, raw: true, cached: true },
+			],
+			options: ['cached', 'files', 'cursor', 'posts_since', 'posts_until', 'callback_url'],
+			defaults: ['account', 'posts'],
+			headers: { callback_authorization: 'Callback-Authorization' },
+		},
+		post: {
+			path: '/v2/douyin/post',
+			fields: ['url', 'aweme_id'],
+			parts: [
+				{ key: 'post', raw: true, cached: true },
+				{ key: 'comments', paged: true, raw: true, cached: true },
+				{ key: 'related', raw: true, cached: true },
+			],
+			options: ['cached', 'files', 'cursor', 'callback_url'],
+			defaults: ['post', 'comments'],
 			headers: { callback_authorization: 'Callback-Authorization' },
 		},
 	},
@@ -4161,11 +19442,13 @@ export interface InstagramApi {
 	 *
 	 * One Instagram account: pick its details, posts, followers, email, AI profile and more.
 	 *
-	 * A list part takes a count, such as `posts:200`, and `email:thorough` also reads linked accounts and guessed sites, within about 30 s. `account` answers `posts` null, and `account:post_count` reads the post count too, at its own price. `ai:columns` adds `columns` to the AI profile, one value per creator column such as account kind, is_creator, country, professions and content formats, at the same price.
+	 * A list part takes a count, such as `posts:200`, and `email:thorough` also reads linked accounts and guessed sites, within about 30 s. `account` answers `posts` null, and `account:post_count` reads the post count too, at its own price. `ai:columns` adds `columns` to the AI profile, one value per creator column such as account kind, is_creator, country, professions and content formats, at the same price. The price stays the same when columns come back empty, such as `face_presence`, `production_quality` and `visual_style` for a creator whose post pictures we did not read.
+	 *
+	 * This call takes no `Idempotency-Key`. Sending it again is a new call: it reads again, is charged again, and starts another job for a list too long for one call.
 	 *
 	 * Pass the handle first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
 	 *
-	 * @example client.instagram.creator('natgeo', { account: true, posts: true, followers: true, following: true, email: true, ai: true, similar: true, tagged: true, highlights: true, about: true })
+	 * @example client.instagram.creator('natgeo', { account: true, posts: true, followers: true, following: true, email: true, ai: true, similar: true, tagged: true, highlights: true, stories: true, about: true })
 	 */
 	creator<const O extends Omit<InstagramCreatorOptions, 'handle' | 'url' | 'user_id'> = {}>(
 		handle: string,
@@ -4174,7 +19457,7 @@ export interface InstagramApi {
 	creator<const O extends InstagramCreatorOptions>(
 		options: Exact<O, InstagramCreatorOptions> & ({ handle: string } | { url: string } | { user_id: string }),
 	): Promise<InstagramCreatorAnswer<O>>;
-	/** Each item of one list part of `creator`, such as `{ posts: 200 }` or `{ include: 'posts:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers runs as a crawl job, which throws; read it with `jobs.results`. */
+	/** Each item of one list part of `creator`, such as `{ posts: 200 }` or `{ include: 'posts:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with `jobs.results`. */
 	creatorItems<const O extends Omit<InstagramCreatorItemsOptions, 'handle' | 'url' | 'user_id'>>(
 		handle: string,
 		options: Exact<O, Omit<InstagramCreatorItemsOptions, 'handle' | 'url' | 'user_id'>>,
@@ -4185,9 +19468,11 @@ export interface InstagramApi {
 	/**
 	 * Post.
 	 *
-	 * One post or reel: pick its details, comments, likers and stored views. In its details `views` is null, because the post's page shows no view count. The `views` part answers a reel's view count as we stored it and the time we read it. The first page of the creator's posts and reels (`/v2/raw/instagram/user_feed`) and the stored post (`/v2/stored/instagram/post`) also hold it. `is_pinned` is null, because the post's page does not say whether the post is pinned to the profile. `is_paid_partnership` is null, because the post's page carries no paid partnership label.
+	 * One post or reel: pick its details, comments, likers, share count and stored views. In its details `views` is a reel's plays, looked up in the list of its owner's reels, and is null on a picture, on a reel Instagram leaves out of that list and on one too far down a very long list. The `views` part answers a reel's view count as we stored it, of any age, and the time we read it, and the stored post (`/v2/stored/instagram/post`) holds it too. `is_pinned` says whether the post's owner pinned it to their profile, on a post of any age. A post that only a co-author pinned answers false, or null while it is one of its owner's newest posts and Instagram does not say who pinned it. `is_paid_partnership` says whether Instagram labels the post as a paid partnership, and on such a post `paid_partners` is null, because the read names no brand. Instagram answers these three apart from the post, so each is also null when its answer does not come in time.
 	 *
 	 * A list part takes a count, such as `comments:200`.
+	 *
+	 * This call takes no `Idempotency-Key`. Sending it again is a new call: it reads again, is charged again, and starts another job for a list too long for one call.
 	 *
 	 * Pass the url first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
 	 *
@@ -4200,7 +19485,7 @@ export interface InstagramApi {
 	post<const O extends InstagramPostOptions>(
 		options: Exact<O, InstagramPostOptions> & ({ url: string } | { shortcode: string } | { media_id: string }),
 	): Promise<InstagramPostAnswer<O>>;
-	/** Each item of one list part of `post`, such as `{ comments: 200 }` or `{ include: 'comments:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers runs as a crawl job, which throws; read it with `jobs.results`. */
+	/** Each item of one list part of `post`, such as `{ comments: 200 }` or `{ include: 'comments:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with `jobs.results`. */
 	postItems<const O extends Omit<InstagramPostItemsOptions, 'url' | 'shortcode' | 'media_id'>>(
 		url: string,
 		options: Exact<O, Omit<InstagramPostItemsOptions, 'url' | 'shortcode' | 'media_id'>>,
@@ -4214,13 +19499,15 @@ export interface TiktokApi {
 	/**
 	 * Creator.
 	 *
-	 * One TikTok account: pick its details, videos, followers, email and more.
+	 * One TikTok account: pick its details, videos, followers, email and more. TikTok names no country for a creator. A video's own read, `/v2/tiktok/post`, answers the country the video was made in, which may not be where the creator lives. In the creator's videos `country` is null, because no list states it, and `/v2/batch` reads many videos.
 	 *
 	 * A list part takes a count, such as `posts:200`, and `email:thorough` also reads linked accounts and guessed sites, within about 30 s.
 	 *
+	 * This call takes no `Idempotency-Key`. Sending it again is a new call: it reads again, is charged again, and starts another job for a list too long for one call.
+	 *
 	 * Pass the handle first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
 	 *
-	 * @example client.tiktok.creator('nike', { account: true, posts: true, followers: true, following: true, email: true, playlists: true })
+	 * @example client.tiktok.creator('nike', { account: true, posts: true, followers: true, following: true, email: true, playlists: true, reposts: true, stories: true, mentions: true, stats: true, live: true, collections: true, liked: true, transcripts: true })
 	 */
 	creator<const O extends Omit<TikTokCreatorOptions, 'handle' | 'url' | 'sec_uid' | 'user_id'> = {}>(
 		handle: string,
@@ -4230,7 +19517,7 @@ export interface TiktokApi {
 		options: Exact<O, TikTokCreatorOptions> &
 			({ handle: string } | { url: string } | { sec_uid: string } | { user_id: string }),
 	): Promise<TikTokCreatorAnswer<O>>;
-	/** Each item of one list part of `creator`, such as `{ posts: 200 }` or `{ include: 'posts:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers runs as a crawl job, which throws; read it with `jobs.results`. */
+	/** Each item of one list part of `creator`, such as `{ posts: 200 }` or `{ include: 'posts:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with `jobs.results`. */
 	creatorItems<const O extends Omit<TikTokCreatorItemsOptions, 'handle' | 'url' | 'sec_uid' | 'user_id'>>(
 		handle: string,
 		options: Exact<O, Omit<TikTokCreatorItemsOptions, 'handle' | 'url' | 'sec_uid' | 'user_id'>>,
@@ -4242,9 +19529,11 @@ export interface TiktokApi {
 	/**
 	 * Video.
 	 *
-	 * One TikTok video: pick its details, comments, transcript and related videos.
+	 * One TikTok video: pick its details, comments, transcript and related videos. `country` is where the video was made, not where the creator lives. Only this read states it, and it is null in every list. In its details `partner_brand` is null, because the video's page does not name the brand. The creator's videos (`/v2/tiktok/creator`) name it on few paid partnerships, and the same list can name it on one read and not on the next.
 	 *
 	 * A list part takes a count, such as `comments:200`.
+	 *
+	 * This call takes no `Idempotency-Key`. Sending it again is a new call: it reads again, is charged again, and starts another job for a list too long for one call.
 	 *
 	 * Pass the url first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
 	 *
@@ -4257,7 +19546,7 @@ export interface TiktokApi {
 	post<const O extends TikTokVideoOptions>(
 		options: Exact<O, TikTokVideoOptions> & ({ url: string } | { video_id: string }),
 	): Promise<TikTokVideoAnswer<O>>;
-	/** Each item of one list part of `post`, such as `{ comments: 200 }` or `{ include: 'comments:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers runs as a crawl job, which throws; read it with `jobs.results`. */
+	/** Each item of one list part of `post`, such as `{ comments: 200 }` or `{ include: 'comments:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with `jobs.results`. */
 	postItems<const O extends Omit<TikTokVideoItemsOptions, 'url' | 'video_id'>>(
 		url: string,
 		options: Exact<O, Omit<TikTokVideoItemsOptions, 'url' | 'video_id'>>,
@@ -4275,9 +19564,11 @@ export interface YoutubeApi {
 	 *
 	 * A list part takes a count, such as `posts:200`, and `email:thorough` also reads linked accounts and guessed sites, within about 30 s.
 	 *
+	 * This call takes no `Idempotency-Key`. Sending it again is a new call: it reads again, is charged again, and starts another job for a list too long for one call.
+	 *
 	 * Pass the handle first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
 	 *
-	 * @example client.youtube.creator('@NASA', { account: true, posts: true, shorts: true, lives: true, email: true, playlists: true })
+	 * @example client.youtube.creator('@NASA', { account: true, posts: true, shorts: true, lives: true, email: true, stats: true, playlists: true, podcasts: true, releases: true, courses: true, featured_channels: true, community_posts: true, store: true })
 	 */
 	creator<const O extends Omit<YouTubeChannelOptions, 'handle' | 'url' | 'channel_id'> = {}>(
 		handle: string,
@@ -4286,7 +19577,7 @@ export interface YoutubeApi {
 	creator<const O extends YouTubeChannelOptions>(
 		options: Exact<O, YouTubeChannelOptions> & ({ handle: string } | { url: string } | { channel_id: string }),
 	): Promise<YouTubeChannelAnswer<O>>;
-	/** Each item of one list part of `creator`, such as `{ posts: 200 }` or `{ include: 'posts:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers runs as a crawl job, which throws; read it with `jobs.results`. */
+	/** Each item of one list part of `creator`, such as `{ posts: 200 }` or `{ include: 'posts:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with `jobs.results`. */
 	creatorItems<const O extends Omit<YouTubeChannelItemsOptions, 'handle' | 'url' | 'channel_id'>>(
 		handle: string,
 		options: Exact<O, Omit<YouTubeChannelItemsOptions, 'handle' | 'url' | 'channel_id'>>,
@@ -4297,13 +19588,15 @@ export interface YoutubeApi {
 	/**
 	 * Video.
 	 *
-	 * One YouTube video: pick its details, comments, transcript and sponsors.
+	 * One YouTube video: pick its details, comments, related videos, transcript, subtitles and sponsors.
 	 *
 	 * A list part takes a count, such as `comments:200`.
 	 *
+	 * This call takes no `Idempotency-Key`. Sending it again is a new call: it reads again, is charged again, and starts another job for a list too long for one call.
+	 *
 	 * Pass the url first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
 	 *
-	 * @example client.youtube.post('https://www.youtube.com/watch?v=ENxZS6PUDuI', { post: true, comments: true, transcript: true, sponsors: true })
+	 * @example client.youtube.post('https://www.youtube.com/watch?v=ENxZS6PUDuI', { post: true, comments: true, related: true, live_chat: true, transcript: true, subtitles: true, sponsors: true })
 	 */
 	post<const O extends Omit<YouTubeVideoOptions, 'url' | 'video_id'> = {}>(
 		url: string,
@@ -4312,7 +19605,7 @@ export interface YoutubeApi {
 	post<const O extends YouTubeVideoOptions>(
 		options: Exact<O, YouTubeVideoOptions> & ({ url: string } | { video_id: string }),
 	): Promise<YouTubeVideoAnswer<O>>;
-	/** Each item of one list part of `post`, such as `{ comments: 200 }` or `{ include: 'comments:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers runs as a crawl job, which throws; read it with `jobs.results`. */
+	/** Each item of one list part of `post`, such as `{ comments: 200 }` or `{ include: 'comments:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with `jobs.results`. */
 	postItems<const O extends Omit<YouTubeVideoItemsOptions, 'url' | 'video_id'>>(
 		url: string,
 		options: Exact<O, Omit<YouTubeVideoItemsOptions, 'url' | 'video_id'>>,
@@ -4326,13 +19619,15 @@ export interface MetaAdsApi {
 	/**
 	 * Advertiser.
 	 *
-	 * One advertiser in the Meta Ad Library: pick its details and its ads.
+	 * One advertiser in the Meta Ad Library: pick its details, ads, owner, ad count, business email and more.
 	 *
 	 * A name finds its Page first and a numeric Page id skips that lookup, which bills only when `include` names `advertiser`.
 	 *
+	 * This call takes no `Idempotency-Key`. Sending it again is a new call: it reads again, is charged again, and starts another job for a list too long for one call.
+	 *
 	 * Pass the name first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
 	 *
-	 * @example client.metaAds.advertiser('Glossier', { advertiser: true, ads: true })
+	 * @example client.metaAds.advertiser('Glossier', { advertiser: true, ads: true, about: true, targeting: true, ads_count: true, email: true })
 	 */
 	advertiser<const O extends Omit<MetaAdsAdvertiserOptions, 'name' | 'url' | 'handle' | 'page_id'> = {}>(
 		name: string,
@@ -4342,7 +19637,7 @@ export interface MetaAdsApi {
 		options: Exact<O, MetaAdsAdvertiserOptions> &
 			({ name: string } | { url: string } | { handle: string } | { page_id: string }),
 	): Promise<MetaAdsAdvertiserAnswer<O>>;
-	/** Each item of one list part of `advertiser`, such as `{ ads: 200 }` or `{ include: 'ads:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers runs as a crawl job, which throws; read it with `jobs.results`. */
+	/** Each item of one list part of `advertiser`, such as `{ ads: 200 }` or `{ include: 'ads:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with `jobs.results`. */
 	advertiserItems<const O extends Omit<MetaAdsAdvertiserItemsOptions, 'name' | 'url' | 'handle' | 'page_id'>>(
 		name: string,
 		options: Exact<O, Omit<MetaAdsAdvertiserItemsOptions, 'name' | 'url' | 'handle' | 'page_id'>>,
@@ -4354,11 +19649,15 @@ export interface MetaAdsApi {
 	/**
 	 * Ad.
 	 *
-	 * One ad: copy, creatives, run dates, call to action, platforms and, for a political ad, its spend.
+	 * One ad: pick its copy and creatives, whom it reached and who paid for it, the products it sells and its versions.
+	 *
+	 * A list part takes a count, such as `versions:200`.
+	 *
+	 * This call takes no `Idempotency-Key`. Sending it again is a new call: it reads again, is charged again, and starts another job for a list too long for one call.
 	 *
 	 * Pass the id first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
 	 *
-	 * @example client.metaAds.ad('https://www.facebook.com/ads/library/?id=1016451784037642', { ad: true })
+	 * @example client.metaAds.ad('https://www.facebook.com/ads/library/?id=1132698106132097', { ad: true, audience: true, products: true, versions: true })
 	 */
 	ad<const O extends Omit<MetaAdsAdOptions, 'id' | 'url' | 'ad_archive_id'> = {}>(
 		id: string,
@@ -4367,6 +19666,103 @@ export interface MetaAdsApi {
 	ad<const O extends MetaAdsAdOptions>(
 		options: Exact<O, MetaAdsAdOptions> & ({ id: string } | { url: string } | { ad_archive_id: string }),
 	): Promise<MetaAdsAdAnswer<O>>;
+	/** Each item of one list part of `ad`, such as `{ versions: 200 }` or `{ include: 'versions:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with `jobs.results`. */
+	adItems<const O extends Omit<MetaAdsAdItemsOptions, 'id' | 'url' | 'ad_archive_id'>>(
+		id: string,
+		options: Exact<O, Omit<MetaAdsAdItemsOptions, 'id' | 'url' | 'ad_archive_id'>>,
+	): AsyncGenerator<ItemOf<MetaAdsAdData, O, MetaAdsAdListPart>, void, undefined>;
+	adItems<const O extends MetaAdsAdItemsOptions>(
+		options: Exact<O, MetaAdsAdItemsOptions> & ({ id: string } | { url: string } | { ad_archive_id: string }),
+	): AsyncGenerator<ItemOf<MetaAdsAdData, O, MetaAdsAdListPart>, void, undefined>;
+}
+
+export interface TiktokShopApi {
+	/**
+	 * Product.
+	 *
+	 * One TikTok Shop product: pick its details, the videos that sell it and the creators behind them. When our copy of the product is over 24 hours old, or we have none, it reads TikTok Shop. When that read takes over 4 seconds, the call answers our older copy at the saved price, with its date in each part's `fetched_at` in `meta.parts`. Send `cached=live` to always wait. Prices and sales values are what TikTok shows without a login (`price_basis` says `logged_out`), often higher than what buyers pay.
+	 *
+	 * To read one product alone by its id, call [GET /v2/stored/tiktok_shop/product](/docs/tiktok-shop-product-api) with `cached=live`, $0.16 per 1,000 calls.
+	 *
+	 * A list part takes a count, such as `videos:200`.
+	 *
+	 * This call takes no `Idempotency-Key`. Sending it again is a new call: it reads again and is charged again.
+	 *
+	 * Pass the product_id first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
+	 *
+	 * @example client.tiktokShop.product('1731267109549150873', { product: true, videos: true, creators: true })
+	 */
+	product<const O extends Omit<TikTokShopProductOptions, 'product_id' | 'url'> = {}>(
+		product_id: string,
+		options?: Exact<O, Omit<TikTokShopProductOptions, 'product_id' | 'url'>>,
+	): Promise<TikTokShopProductAnswer<O>>;
+	product<const O extends TikTokShopProductOptions>(
+		options: Exact<O, TikTokShopProductOptions> & ({ product_id: string } | { url: string }),
+	): Promise<TikTokShopProductAnswer<O>>;
+	/** Each item of one list part of `product`, such as `{ videos: 200 }` or `{ include: 'videos:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with `jobs.results`. */
+	productItems<const O extends Omit<TikTokShopProductItemsOptions, 'product_id' | 'url'>>(
+		product_id: string,
+		options: Exact<O, Omit<TikTokShopProductItemsOptions, 'product_id' | 'url'>>,
+	): AsyncGenerator<ItemOf<TikTokShopProductData, O, TikTokShopProductListPart>, void, undefined>;
+	productItems<const O extends TikTokShopProductItemsOptions>(
+		options: Exact<O, TikTokShopProductItemsOptions> & ({ product_id: string } | { url: string }),
+	): AsyncGenerator<ItemOf<TikTokShopProductData, O, TikTokShopProductListPart>, void, undefined>;
+	/**
+	 * Shop.
+	 *
+	 * One shop on TikTok Shop: pick its details, products, creators and videos. It answers the data we last saved, and each part's `fetched_at` in `meta.parts` says when we read it. Most saved TikTok Shop data was last read weeks ago. `updated_at` on each product and shop, and `last_seen_at` on each video and creator, say when. To read a shop's products now, use the [live shop products](/docs/tiktok-shop-seller-live-products-api), or the [product call](/docs/tiktok-shop-product-api) with `cached=live`. Prices and sales values are what TikTok shows without a login (`price_basis` says `logged_out`), often higher than what buyers pay.
+	 *
+	 * A list part takes a count, such as `products:200`.
+	 *
+	 * This call takes no `Idempotency-Key`. Sending it again is a new call: it reads again and is charged again.
+	 *
+	 * Pass the seller_id first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
+	 *
+	 * @example client.tiktokShop.shop('7495993271965420185', { shop: true, products: true, creators: true, videos: true })
+	 */
+	shop<const O extends Omit<TikTokShopShopOptions, 'seller_id' | 'url'> = {}>(
+		seller_id: string,
+		options?: Exact<O, Omit<TikTokShopShopOptions, 'seller_id' | 'url'>>,
+	): Promise<TikTokShopShopAnswer<O>>;
+	shop<const O extends TikTokShopShopOptions>(
+		options: Exact<O, TikTokShopShopOptions> & ({ seller_id: string } | { url: string }),
+	): Promise<TikTokShopShopAnswer<O>>;
+	/** Each item of one list part of `shop`, such as `{ products: 200 }` or `{ include: 'products:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with `jobs.results`. */
+	shopItems<const O extends Omit<TikTokShopShopItemsOptions, 'seller_id' | 'url'>>(
+		seller_id: string,
+		options: Exact<O, Omit<TikTokShopShopItemsOptions, 'seller_id' | 'url'>>,
+	): AsyncGenerator<ItemOf<TikTokShopShopData, O, TikTokShopShopListPart>, void, undefined>;
+	shopItems<const O extends TikTokShopShopItemsOptions>(
+		options: Exact<O, TikTokShopShopItemsOptions> & ({ seller_id: string } | { url: string }),
+	): AsyncGenerator<ItemOf<TikTokShopShopData, O, TikTokShopShopListPart>, void, undefined>;
+	/**
+	 * Creator.
+	 *
+	 * One TikTok creator who sells on TikTok Shop: pick what they sell, the videos that sell it and their business email. All but the email is the data we last saved, and each part's `fetched_at` in `meta.parts` says when we read it. Most saved TikTok Shop data was last read weeks ago. `updated_at` on each product and shop, and `last_seen_at` on each video and creator, say when. To read TikTok Shop now, use the [live product search](/docs/tiktok-shop-live-product-search-api), or the [product call](/docs/tiktok-shop-product-api) with `cached=live`. Prices and sales values are what TikTok shows without a login (`price_basis` says `logged_out`), often higher than what buyers pay.
+	 *
+	 * A list part takes a count, such as `videos:200`, and `email:thorough` also reads linked accounts and guessed sites, within about 30 s.
+	 *
+	 * This call takes no `Idempotency-Key`. Sending it again is a new call: it reads again and is charged again.
+	 *
+	 * Pass the handle first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
+	 *
+	 * @example client.tiktokShop.creator('elfyeah', { creator: true, videos: true, email: true })
+	 */
+	creator<const O extends Omit<TikTokShopCreatorOptions, 'handle' | 'url' | 'uid'> = {}>(
+		handle: string,
+		options?: Exact<O, Omit<TikTokShopCreatorOptions, 'handle' | 'url' | 'uid'>>,
+	): Promise<TikTokShopCreatorAnswer<O>>;
+	creator<const O extends TikTokShopCreatorOptions>(
+		options: Exact<O, TikTokShopCreatorOptions> & ({ handle: string } | { url: string } | { uid: string }),
+	): Promise<TikTokShopCreatorAnswer<O>>;
+	/** Each item of one list part of `creator`, such as `{ videos: 200 }` or `{ include: 'videos:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with `jobs.results`. */
+	creatorItems<const O extends Omit<TikTokShopCreatorItemsOptions, 'handle' | 'url' | 'uid'>>(
+		handle: string,
+		options: Exact<O, Omit<TikTokShopCreatorItemsOptions, 'handle' | 'url' | 'uid'>>,
+	): AsyncGenerator<ItemOf<TikTokShopCreatorData, O, TikTokShopCreatorListPart>, void, undefined>;
+	creatorItems<const O extends TikTokShopCreatorItemsOptions>(
+		options: Exact<O, TikTokShopCreatorItemsOptions> & ({ handle: string } | { url: string } | { uid: string }),
+	): AsyncGenerator<ItemOf<TikTokShopCreatorData, O, TikTokShopCreatorListPart>, void, undefined>;
 }
 
 export interface LinkedinApi {
@@ -4393,6 +19789,8 @@ export interface LinkedinApi {
 	 *
 	 * A list part takes a count, such as `jobs:200`.
 	 *
+	 * This call takes no `Idempotency-Key`. Sending it again is a new call: it reads again, is charged again, and starts another job for a list too long for one call.
+	 *
 	 * Pass the handle first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
 	 *
 	 * @example client.linkedin.company('microsoft', { account: true, posts: true, jobs: true, job_count: true, ads: true, people: true })
@@ -4404,7 +19802,7 @@ export interface LinkedinApi {
 	company<const O extends LinkedInCompanyOptions>(
 		options: Exact<O, LinkedInCompanyOptions> & ({ handle: string } | { url: string }),
 	): Promise<LinkedInCompanyAnswer<O>>;
-	/** Each item of one list part of `company`, such as `{ jobs: 200 }` or `{ include: 'jobs:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers runs as a crawl job, which throws; read it with `jobs.results`. */
+	/** Each item of one list part of `company`, such as `{ jobs: 200 }` or `{ include: 'jobs:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with `jobs.results`. */
 	companyItems<const O extends Omit<LinkedInCompanyItemsOptions, 'handle' | 'url'>>(
 		handle: string,
 		options: Exact<O, Omit<LinkedInCompanyItemsOptions, 'handle' | 'url'>>,
@@ -4415,7 +19813,7 @@ export interface LinkedinApi {
 	/**
 	 * Post.
 	 *
-	 * One LinkedIn post with its author, counts and first comments.
+	 * One LinkedIn post with its author, counts and up to 10 first comments.
 	 *
 	 * Pass the url first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
 	 *
@@ -4446,6 +19844,183 @@ export interface LinkedinApi {
 	): Promise<LinkedInJobAnswer<O>>;
 }
 
+export interface FacebookApi {
+	/**
+	 * Page.
+	 *
+	 * One Facebook Page: pick its details, posts, reels, photos, events, videos, followers, email and more. A call with every part often takes under 10 seconds, but it can take up to a minute.
+	 *
+	 * A list part takes a count, such as `posts:200`, and `email:thorough` also reads linked accounts and guessed sites, within about 30 s.
+	 *
+	 * This call takes no `Idempotency-Key`. Sending it again is a new call: it reads again, is charged again, and starts another job for a list too long for one call.
+	 *
+	 * Pass the handle first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
+	 *
+	 * @example client.facebook.page('metmuseum', { page: true, posts: true, reels: true, photos: true, events: true, videos: true, albums: true, tagged_photos: true, about: true, followers: true, following: true, email: true })
+	 */
+	page<const O extends Omit<FacebookPageOptions, 'handle' | 'url' | 'page_id'> = {}>(
+		handle: string,
+		options?: Exact<O, Omit<FacebookPageOptions, 'handle' | 'url' | 'page_id'>>,
+	): Promise<FacebookPageAnswer<O>>;
+	page<const O extends FacebookPageOptions>(
+		options: Exact<O, FacebookPageOptions> & ({ handle: string } | { url: string } | { page_id: string }),
+	): Promise<FacebookPageAnswer<O>>;
+	/** Each item of one list part of `page`, such as `{ posts: 200 }` or `{ include: 'posts:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with `jobs.results`. */
+	pageItems<const O extends Omit<FacebookPageItemsOptions, 'handle' | 'url' | 'page_id'>>(
+		handle: string,
+		options: Exact<O, Omit<FacebookPageItemsOptions, 'handle' | 'url' | 'page_id'>>,
+	): AsyncGenerator<ItemOf<FacebookPageData, O, FacebookPageListPart>, void, undefined>;
+	pageItems<const O extends FacebookPageItemsOptions>(
+		options: Exact<O, FacebookPageItemsOptions> & ({ handle: string } | { url: string } | { page_id: string }),
+	): AsyncGenerator<ItemOf<FacebookPageData, O, FacebookPageListPart>, void, undefined>;
+	/**
+	 * Post.
+	 *
+	 * One Facebook post, reel, video or photo: pick its details, comments, transcript and author.
+	 *
+	 * A list part takes a count, such as `comments:200`.
+	 *
+	 * This call takes no `Idempotency-Key`. Sending it again is a new call: it reads again, is charged again, and starts another job for a list too long for one call.
+	 *
+	 * Pass the url first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
+	 *
+	 * @example client.facebook.post('https://www.facebook.com/reel/985176134108927', { post: true, comments: true, transcript: true, author: true, reactions: true, shares: true })
+	 */
+	post<const O extends Omit<FacebookPostOptions, 'url' | 'post_id'> = {}>(
+		url: string,
+		options?: Exact<O, Omit<FacebookPostOptions, 'url' | 'post_id'>>,
+	): Promise<FacebookPostAnswer<O>>;
+	post<const O extends FacebookPostOptions>(
+		options: Exact<O, FacebookPostOptions> & ({ url: string } | { post_id: string }),
+	): Promise<FacebookPostAnswer<O>>;
+	/** Each item of one list part of `post`, such as `{ comments: 200 }` or `{ include: 'comments:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with `jobs.results`. */
+	postItems<const O extends Omit<FacebookPostItemsOptions, 'url' | 'post_id'>>(
+		url: string,
+		options: Exact<O, Omit<FacebookPostItemsOptions, 'url' | 'post_id'>>,
+	): AsyncGenerator<ItemOf<FacebookPostData, O, FacebookPostListPart>, void, undefined>;
+	postItems<const O extends FacebookPostItemsOptions>(
+		options: Exact<O, FacebookPostItemsOptions> & ({ url: string } | { post_id: string }),
+	): AsyncGenerator<ItemOf<FacebookPostData, O, FacebookPostListPart>, void, undefined>;
+}
+
+export interface ThreadsApi {
+	/**
+	 * Person.
+	 *
+	 * One Threads account: pick its profile, posts, replies, reposts, media and email.
+	 *
+	 * A list part takes a count, such as `posts:200`, and `email:thorough` also reads linked accounts and guessed sites, within about 30 s.
+	 *
+	 * This call takes no `Idempotency-Key`. Sending it again is a new call: it reads again, is charged again, and starts another job for a list too long for one call.
+	 *
+	 * Pass the handle first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
+	 *
+	 * @example client.threads.creator('dexerto', { account: true, posts: true, replies: true, reposts: true, media: true, email: true })
+	 */
+	creator<const O extends Omit<ThreadsPersonOptions, 'handle' | 'url' | 'user_id'> = {}>(
+		handle: string,
+		options?: Exact<O, Omit<ThreadsPersonOptions, 'handle' | 'url' | 'user_id'>>,
+	): Promise<ThreadsPersonAnswer<O>>;
+	creator<const O extends ThreadsPersonOptions>(
+		options: Exact<O, ThreadsPersonOptions> & ({ handle: string } | { url: string } | { user_id: string }),
+	): Promise<ThreadsPersonAnswer<O>>;
+	/** Each item of one list part of `creator`, such as `{ posts: 200 }` or `{ include: 'posts:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with `jobs.results`. */
+	creatorItems<const O extends Omit<ThreadsPersonItemsOptions, 'handle' | 'url' | 'user_id'>>(
+		handle: string,
+		options: Exact<O, Omit<ThreadsPersonItemsOptions, 'handle' | 'url' | 'user_id'>>,
+	): AsyncGenerator<ItemOf<ThreadsPersonData, O, ThreadsPersonListPart>, void, undefined>;
+	creatorItems<const O extends ThreadsPersonItemsOptions>(
+		options: Exact<O, ThreadsPersonItemsOptions> & ({ handle: string } | { url: string } | { user_id: string }),
+	): AsyncGenerator<ItemOf<ThreadsPersonData, O, ThreadsPersonListPart>, void, undefined>;
+	/**
+	 * Post.
+	 *
+	 * One Threads post or reply: pick its details, views, replies and the rest of its thread. Threads shows about 20 replies.
+	 *
+	 * A list part takes a count, such as `comments:200`.
+	 *
+	 * This call takes no `Idempotency-Key`. Sending it again is a new call: it reads again, is charged again, and starts another job for a list too long for one call.
+	 *
+	 * Pass the post_id first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
+	 *
+	 * @example client.threads.post('https://www.threads.com/@threads/post/Dgp8ucCpeO-', { post: true, views: true, comments: true, thread: true, parents: true })
+	 */
+	post<const O extends Omit<ThreadsPostOptions, 'post_id' | 'url'> = {}>(
+		post_id: string,
+		options?: Exact<O, Omit<ThreadsPostOptions, 'post_id' | 'url'>>,
+	): Promise<ThreadsPostAnswer<O>>;
+	post<const O extends ThreadsPostOptions>(
+		options: Exact<O, ThreadsPostOptions> & ({ post_id: string } | { url: string }),
+	): Promise<ThreadsPostAnswer<O>>;
+	/** Each item of one list part of `post`, such as `{ comments: 200 }` or `{ include: 'comments:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with `jobs.results`. */
+	postItems<const O extends Omit<ThreadsPostItemsOptions, 'post_id' | 'url'>>(
+		post_id: string,
+		options: Exact<O, Omit<ThreadsPostItemsOptions, 'post_id' | 'url'>>,
+	): AsyncGenerator<ItemOf<ThreadsPostData, O, ThreadsPostListPart>, void, undefined>;
+	postItems<const O extends ThreadsPostItemsOptions>(
+		options: Exact<O, ThreadsPostItemsOptions> & ({ post_id: string } | { url: string }),
+	): AsyncGenerator<ItemOf<ThreadsPostData, O, ThreadsPostListPart>, void, undefined>;
+}
+
+export interface XApi {
+	/**
+	 * Person.
+	 *
+	 * One X account: pick its profile, tweets, most liked tweets, highlights and similar accounts.
+	 *
+	 * A list part takes a count, such as `posts:200`.
+	 *
+	 * This call takes no `Idempotency-Key`. Sending it again is a new call: it reads again, is charged again, and starts another job for a list too long for one call.
+	 *
+	 * Pass the handle first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
+	 *
+	 * @example client.x.creator('NASA', { account: true, posts: true, top_posts: true, highlights: true, similar: true })
+	 */
+	creator<const O extends Omit<XPersonOptions, 'handle' | 'url' | 'user_id'> = {}>(
+		handle: string,
+		options?: Exact<O, Omit<XPersonOptions, 'handle' | 'url' | 'user_id'>>,
+	): Promise<XPersonAnswer<O>>;
+	creator<const O extends XPersonOptions>(
+		options: Exact<O, XPersonOptions> & ({ handle: string } | { url: string } | { user_id: string }),
+	): Promise<XPersonAnswer<O>>;
+	/** Each item of one list part of `creator`, such as `{ posts: 200 }` or `{ include: 'posts:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with `jobs.results`. */
+	creatorItems<const O extends Omit<XPersonItemsOptions, 'handle' | 'url' | 'user_id'>>(
+		handle: string,
+		options: Exact<O, Omit<XPersonItemsOptions, 'handle' | 'url' | 'user_id'>>,
+	): AsyncGenerator<ItemOf<XPersonData, O, XPersonListPart>, void, undefined>;
+	creatorItems<const O extends XPersonItemsOptions>(
+		options: Exact<O, XPersonItemsOptions> & ({ handle: string } | { url: string } | { user_id: string }),
+	): AsyncGenerator<ItemOf<XPersonData, O, XPersonListPart>, void, undefined>;
+	/**
+	 * Tweet.
+	 *
+	 * One tweet: pick its details, replies, thread, author, video transcript and earlier versions. X shows only the few replies it ranks first.
+	 *
+	 * A list part takes a count, such as `comments:200`.
+	 *
+	 * This call takes no `Idempotency-Key`. Sending it again is a new call: it reads again, is charged again, and starts another job for a list too long for one call.
+	 *
+	 * Pass the tweet_id first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
+	 *
+	 * @example client.x.post('https://x.com/NASA/status/2135487987471258051', { post: true, comments: true, thread: true, author: true, transcript: true, edits: true })
+	 */
+	post<const O extends Omit<XTweetOptions, 'tweet_id' | 'url'> = {}>(
+		tweet_id: string,
+		options?: Exact<O, Omit<XTweetOptions, 'tweet_id' | 'url'>>,
+	): Promise<XTweetAnswer<O>>;
+	post<const O extends XTweetOptions>(
+		options: Exact<O, XTweetOptions> & ({ tweet_id: string } | { url: string }),
+	): Promise<XTweetAnswer<O>>;
+	/** Each item of one list part of `post`, such as `{ comments: 200 }` or `{ include: 'comments:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with `jobs.results`. */
+	postItems<const O extends Omit<XTweetItemsOptions, 'tweet_id' | 'url'>>(
+		tweet_id: string,
+		options: Exact<O, Omit<XTweetItemsOptions, 'tweet_id' | 'url'>>,
+	): AsyncGenerator<ItemOf<XTweetData, O, XTweetListPart>, void, undefined>;
+	postItems<const O extends XTweetItemsOptions>(
+		options: Exact<O, XTweetItemsOptions> & ({ tweet_id: string } | { url: string }),
+	): AsyncGenerator<ItemOf<XTweetData, O, XTweetListPart>, void, undefined>;
+}
+
 export interface XiaohongshuApi {
 	/**
 	 * Creator.
@@ -4470,9 +20045,11 @@ export interface XiaohongshuApi {
 	 *
 	 * A list part takes a count, such as `comments:200`.
 	 *
+	 * This call takes no `Idempotency-Key`. Sending it again is a new call: it reads again, is charged again, and starts another job for a list too long for one call.
+	 *
 	 * Pass the note_id first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
 	 *
-	 * @example client.xiaohongshu.note('https://www.xiaohongshu.com/explore/6ace03820000000018013f4a', { note: true, comments: true })
+	 * @example client.xiaohongshu.note('https://www.xiaohongshu.com/explore/68ca865800000000130040c1', { note: true, comments: true })
 	 */
 	note<const O extends Omit<XiaohongshuNoteOptions, 'note_id' | 'url'> = {}>(
 		note_id: string,
@@ -4481,7 +20058,7 @@ export interface XiaohongshuApi {
 	note<const O extends XiaohongshuNoteOptions>(
 		options: Exact<O, XiaohongshuNoteOptions> & ({ note_id: string } | { url: string }),
 	): Promise<XiaohongshuNoteAnswer<O>>;
-	/** Each item of one list part of `note`, such as `{ comments: 200 }` or `{ include: 'comments:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers runs as a crawl job, which throws; read it with `jobs.results`. */
+	/** Each item of one list part of `note`, such as `{ comments: 200 }` or `{ include: 'comments:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with `jobs.results`. */
 	noteItems<const O extends Omit<XiaohongshuNoteItemsOptions, 'note_id' | 'url'>>(
 		note_id: string,
 		options: Exact<O, Omit<XiaohongshuNoteItemsOptions, 'note_id' | 'url'>>,
@@ -4491,11 +20068,132 @@ export interface XiaohongshuApi {
 	): AsyncGenerator<ItemOf<XiaohongshuNoteData, O, XiaohongshuNoteListPart>, void, undefined>;
 }
 
+export interface DouyinApi {
+	/**
+	 * Creator.
+	 *
+	 * One Douyin account: pick its details and its videos.
+	 *
+	 * A list part takes a count, such as `posts:200`.
+	 *
+	 * This call takes no `Idempotency-Key`. Sending it again is a new call: it reads again, is charged again, and starts another job for a list too long for one call.
+	 *
+	 * Pass the sec_uid first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
+	 *
+	 * @example client.douyin.creator('https://www.douyin.com/user/MS4wLjABAAAAqToDPmMuXPVGt7jNJTgewNGXmImMr0EgMwiN0VygLOQ', { account: true, posts: true })
+	 */
+	creator<const O extends Omit<DouyinCreatorOptions, 'sec_uid' | 'url' | 'handle' | 'user_id'> = {}>(
+		sec_uid: string,
+		options?: Exact<O, Omit<DouyinCreatorOptions, 'sec_uid' | 'url' | 'handle' | 'user_id'>>,
+	): Promise<DouyinCreatorAnswer<O>>;
+	creator<const O extends DouyinCreatorOptions>(
+		options: Exact<O, DouyinCreatorOptions> &
+			({ sec_uid: string } | { url: string } | { handle: string } | { user_id: string }),
+	): Promise<DouyinCreatorAnswer<O>>;
+	/** Each item of one list part of `creator`, such as `{ posts: 200 }` or `{ include: 'posts:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with `jobs.results`. */
+	creatorItems<const O extends Omit<DouyinCreatorItemsOptions, 'sec_uid' | 'url' | 'handle' | 'user_id'>>(
+		sec_uid: string,
+		options: Exact<O, Omit<DouyinCreatorItemsOptions, 'sec_uid' | 'url' | 'handle' | 'user_id'>>,
+	): AsyncGenerator<ItemOf<DouyinCreatorData, O, DouyinCreatorListPart>, void, undefined>;
+	creatorItems<const O extends DouyinCreatorItemsOptions>(
+		options: Exact<O, DouyinCreatorItemsOptions> &
+			({ sec_uid: string } | { url: string } | { handle: string } | { user_id: string }),
+	): AsyncGenerator<ItemOf<DouyinCreatorData, O, DouyinCreatorListPart>, void, undefined>;
+	/**
+	 * Video.
+	 *
+	 * One Douyin video or photo post: pick its details, comments and related videos.
+	 *
+	 * A list part takes a count, such as `comments:200`.
+	 *
+	 * This call takes no `Idempotency-Key`. Sending it again is a new call: it reads again, is charged again, and starts another job for a list too long for one call.
+	 *
+	 * Pass the url first and name the parts to read as options. With no part named, the call reads the default parts. The answer holds each part under its key in `data`, and each list part is a {@link Page}.
+	 *
+	 * @example client.douyin.post('https://www.douyin.com/video/7716890282016378127', { post: true, comments: true, related: true })
+	 */
+	post<const O extends Omit<DouyinVideoOptions, 'url' | 'aweme_id'> = {}>(
+		url: string,
+		options?: Exact<O, Omit<DouyinVideoOptions, 'url' | 'aweme_id'>>,
+	): Promise<DouyinVideoAnswer<O>>;
+	post<const O extends DouyinVideoOptions>(
+		options: Exact<O, DouyinVideoOptions> & ({ url: string } | { aweme_id: string }),
+	): Promise<DouyinVideoAnswer<O>>;
+	/** Each item of one list part of `post`, such as `{ comments: 200 }` or `{ include: 'comments:200' }`, one at a time across calls that follow its cursor until the list ends. Stop the loop when you have enough. A count past what one call answers yields the items that fit, then throws and names the crawl job that reads the rest; read it with `jobs.results`. */
+	postItems<const O extends Omit<DouyinVideoItemsOptions, 'url' | 'aweme_id'>>(
+		url: string,
+		options: Exact<O, Omit<DouyinVideoItemsOptions, 'url' | 'aweme_id'>>,
+	): AsyncGenerator<ItemOf<DouyinVideoData, O, DouyinVideoListPart>, void, undefined>;
+	postItems<const O extends DouyinVideoItemsOptions>(
+		options: Exact<O, DouyinVideoItemsOptions> & ({ url: string } | { aweme_id: string }),
+	): AsyncGenerator<ItemOf<DouyinVideoData, O, DouyinVideoListPart>, void, undefined>;
+}
+
+/** Each web search by method, and its path. */
+export const SEARCHES: Readonly<Record<string, string>> = {
+	google: '/v2/search/google',
+	bing: '/v2/search/bing',
+	duckduckgo: '/v2/search/duckduckgo',
+};
+
+export interface SearchApi {
+	/**
+	 * Google web search.
+	 *
+	 * Google’s ranked organic results for `q`, one row per result with its rank, title, link, domain and snippet. `mode=raw` answers DataForSEO’s `serp/google/organic/live/regular` envelope instead. A search Google refused answers `upstream_error`, never an empty list.
+	 *
+	 * To run many searches, send them as one batch, not as single calls at the same time, such as `POST /v2/batch` with `{"endpoint": "/v2/search/google", "inputs": [{"q": "matcha whisk"}, {"q": "trail shoes"}]}`. A batch search waits for its turn and is tried again by itself.
+	 *
+	 * A single call that cannot get its turn in time answers `503` `capacity_exhausted` with a `Retry-After` header. The search did not run, and you are not charged. Wait that many seconds and send the same call again.
+	 *
+	 * Costs $2.00 per 1,000 calls.
+	 *
+	 * This method answers the rows. Read `mode=raw` with `client.request('GET', '/v2/search/google', { q, mode: 'raw' })`.
+	 *
+	 * @example client.search.google('best korean skincare creators instagram', { language: 'en' })
+	 */
+	google(q: string, options?: SearchGoogleOptions): Promise<SearchGoogleAnswer>;
+	/**
+	 * Bing web search.
+	 *
+	 * Bing’s ranked organic results for `q`, one row per result, as `/v2/search/google` answers them. Without `region`, Bing answers for the country the request happens to come from, and the answer names it as `country`. Send `region=us` for US results.
+	 *
+	 * To search one site for any of several words, put the words in brackets, such as `"Acme" (founder OR CEO) site:linkedin.com/in`. Bing does not serve `inurl:`, `url:` or `ext:`, so a search or a batch input that holds one answers `400` `invalid_request` and costs nothing.
+	 *
+	 * `mode=raw` answers the DataForSEO envelope instead, which names the country too.
+	 *
+	 * Costs $1.40 per 1,000 calls.
+	 *
+	 * This method answers the rows. Read `mode=raw` with `client.request('GET', '/v2/search/bing', { q, mode: 'raw' })`.
+	 *
+	 * @example client.search.bing('best korean skincare creators instagram', { language: 'en' })
+	 */
+	bing(q: string, options?: SearchBingOptions): Promise<SearchBingAnswer>;
+	/**
+	 * DuckDuckGo web search.
+	 *
+	 * DuckDuckGo returns up to 10 organic results on one page. Omit `kl` to search all regions. A search with the `site:` operator in `q`, such as `site:reddit.com running shoes` or `-site:amazon.com`, costs $1.20 per 1,000 calls.
+	 *
+	 * Costs $0.10 per 1,000 calls, $1.20 with site:.
+	 *
+	 * This method answers the rows. Read `mode=raw` with `client.request('GET', '/v2/search/duckduckgo', { q, mode: 'raw' })`.
+	 *
+	 * @example client.search.duckduckgo('best korean skincare creators instagram')
+	 */
+	duckduckgo(q: string, options?: SearchDuckduckgoOptions): Promise<SearchDuckduckgoAnswer>;
+}
+
 export interface Platforms {
+	search: SearchApi;
 	instagram: InstagramApi;
 	tiktok: TiktokApi;
 	youtube: YoutubeApi;
 	metaAds: MetaAdsApi;
+	tiktokShop: TiktokShopApi;
 	linkedin: LinkedinApi;
+	facebook: FacebookApi;
+	threads: ThreadsApi;
+	x: XApi;
 	xiaohongshu: XiaohongshuApi;
+	douyin: DouyinApi;
 }

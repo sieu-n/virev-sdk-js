@@ -23,7 +23,7 @@ const client = new Virev(); // reads VIREV_API_KEY
 
 ```ts
 const data = await client.request('POST', '/v2/instagram/dm/outreach', {
-	to: 'nora.sorrerlow',
+	to: 'maya.caldmoor.skincare.and.studio',
 	text: "Hi! We're Glow Lab, a clean skincare brand. We love your morning routine videos and would like to send you our new Vitamin C serum, with no strings attached. Can we ship it to you?",
 	client_token: '<client_token>',
 });
